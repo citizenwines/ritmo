@@ -2,7 +2,7 @@
    RITMO — SURADNIČKI UREĐIVAČ PJESAMA, LOCK SEGMENATA, POVIJEST I OPCIJE
    ============================================================================ */
 
-const INITIAL_SHARED = {"version": 4, "rev": 0, "members": [], "songs": [], "history": [], "snapshots": []};
+const INITIAL_SHARED = {"version": 6, "rev": 0, "orderRev": 0, "membersRev": 0, "members": [], "songs": [], "tagOrders": {}, "deletedSongs": {}, "history": [], "snapshots": []};
 
 const EU_SHARPS = ["C","C#","D","D#","E","F","F#","G","G#","A","B","H"];
 const EU_FLATS  = ["C","Db","D","Eb","E","F","Gb","G","Ab","A","B","H"];
@@ -66,6 +66,30 @@ let selectedSongIds = new Set();
 // Proba & Gaža view controls undo/redo
 let pvUndoStack = [];
 let pvRedoStack = [];
+
+// Edit mode song-level undo/redo (per song)
+const editHistoryBySong = new Map();
+let lastEditSnapshot = null;
+let editTypingBurst = false;
+let editTypingEl = null;
+let editTypingTimer = null;
+let suppressEditUndoCapture = false;
+
+// Dirty tracking for per-song delta Firebase sync (T1/T2)
+let dirtySongIds = new Set();
+let pendingDeletedSongIds = new Set();
+let orderDirtyFlag = false;
+let membersDirtyFlag = false;
+let cloudSaveTimer = null;
+
+// Stage Fullscreen, Auto-scroll & Touch Swipe (F2/F3)
+let stageFullscreen = false;
+let autoScrollRunning = false;
+let autoScrollRaf = null;
+let autoScrollLastTs = 0;
+let autoScrollFrac = 0;
+let songDragId = null;
+let toastActionFn = null;
 
 // Collaboration, locks, autosave & modal tabs
 let activeEditBlockId = null;
@@ -161,85 +185,129 @@ function makeEmptyNotation(song, opts = {}) {
     tempo: Number(opts.tempo || (song && song.bpm) || 115),
     items: Array.isArray(opts.items) ? opts.items : [],
     imageDataUrl: opts.imageDataUrl || "",
+    imageRef: opts.imageRef || "",
     imageChords: Array.isArray(opts.imageChords) ? opts.imageChords : [],
     note: opts.note || ""
   };
 }
 
-function normalizeState(raw) {
-  const s = raw || {};
-  if (!Array.isArray(s.members)) s.members = [];
-  RitmoCollab.setMembers(s.members);
-  if (!Array.isArray(s.songs)) s.songs = [];
-  if (!Array.isArray(s.history)) s.history = [];
-  if (!Array.isArray(s.snapshots)) s.snapshots = [];
+function normalizeSong(song) {
+  const toArr = RitmoCollab.toArr;
+  if (!song || typeof song !== "object") return null;
+  song.id = song.id || uid("song");
+  song.title = song.title || "";
+  song.artist = song.artist || "";
+  song.key = song.key || "G";
+  song.meter = song.meter || "4/4";
+  song.bpm = song.bpm != null ? String(song.bpm) : "115";
+  song.tags = toArr(song.tags).map(String).filter(Boolean);
+  song.yt = song.yt || "";
+  song.audioLinks = toArr(song.audioLinks).filter(a => a && a.name);
+  song.notes = song.notes || "";
 
-  s.songs.forEach(song => {
-    // Strip removed demo note text if present in existing storage
-    if (song.notes && REMOVED_DEMO_NOTE_RE.test(song.notes.trim())) {
-      song.notes = "";
+  // Strip removed demo note text if present in existing storage
+  if (song.notes && REMOVED_DEMO_NOTE_RE.test(song.notes.trim())) {
+    song.notes = "";
+  }
+
+  const migratedBlocks = [];
+  toArr(song.blocks).forEach(blk => {
+    if (!blk || typeof blk !== "object") return;
+    blk.id = blk.id || uid("b");
+    if (blk.type === "notation") {
+      const items = toArr(blk.items).length ? toArr(blk.items) : RitmoNotation.parseAbcToItems(blk.abc || "");
+      let targetBlk = migratedBlocks.length ? migratedBlocks[migratedBlocks.length - 1] : null;
+      if (!targetBlk) {
+        targetBlk = { id: uid("b"), type: "note", kind: "NAPOMENA", label: blk.label || "NAPOMENA", text: "", notations: [] };
+        migratedBlocks.push(targetBlk);
+      }
+      if (!Array.isArray(targetBlk.notations)) targetBlk.notations = [];
+      let linkedVoice = "";
+      if (targetBlk.type === "instrumental" && toArr(targetBlk.voiceNames).length) {
+        const foundV = toArr(targetBlk.voiceNames).find(vn => (blk.label || "").toLowerCase().includes(vn.toLowerCase()));
+        if (foundV) linkedVoice = foundV;
+      }
+      targetBlk.notations.push(makeEmptyNotation(song, {
+        id: blk.id && blk.id.startsWith("not_") ? blk.id : uid("not"),
+        label: blk.label || "NOTNI ZAPIS",
+        position: "after",
+        linkedVoice,
+        key: blk.key || song.key || "C",
+        meter: blk.meter || song.meter || "4/4",
+        tempo: Number(blk.tempo || song.bpm || 115),
+        items,
+        imageDataUrl: blk.imageDataUrl || "",
+        imageRef: blk.imageRef || "",
+        imageChords: toArr(blk.imageChords),
+        note: blk.note || ""
+      }));
+      return;
     }
 
-    const migratedBlocks = [];
-    (song.blocks || []).forEach(blk => {
-      if (blk.type === "notation") {
-        // Migrate legacy standalone notation block into preceding block's embedded notations
-        const items = Array.isArray(blk.items) ? blk.items : RitmoNotation.parseAbcToItems(blk.abc || "");
-        let targetBlk = migratedBlocks.length ? migratedBlocks[migratedBlocks.length - 1] : null;
-        if (!targetBlk) {
-          targetBlk = { id: uid("b"), type: "note", kind: "NAPOMENA", label: blk.label || "NAPOMENA", text: "", notations: [] };
-          migratedBlocks.push(targetBlk);
-        }
-        if (!Array.isArray(targetBlk.notations)) targetBlk.notations = [];
-        let linkedVoice = "";
-        if (targetBlk.type === "instrumental" && Array.isArray(targetBlk.voiceNames)) {
-          const foundV = targetBlk.voiceNames.find(vn => (blk.label || "").toLowerCase().includes(vn.toLowerCase()));
-          if (foundV) linkedVoice = foundV;
-        }
-        targetBlk.notations.push(makeEmptyNotation(song, {
-          id: blk.id && blk.id.startsWith("not_") ? blk.id : uid("not"),
-          label: blk.label || "NOTNI ZAPIS",
-          position: "after",
-          linkedVoice,
-          key: blk.key || song.key || "C",
-          meter: blk.meter || song.meter || "4/4",
-          tempo: Number(blk.tempo || song.bpm || 115),
-          items,
-          imageDataUrl: blk.imageDataUrl || "",
-          imageChords: Array.isArray(blk.imageChords) ? blk.imageChords : [],
-          note: blk.note || ""
-        }));
-        return;
-      }
+    blk.notations = toArr(blk.notations).map(n => makeEmptyNotation(song, {
+      ...n,
+      items: toArr(n && n.items),
+      imageChords: toArr(n && n.imageChords),
+      imageRef: (n && n.imageRef) || ""
+    }));
 
-      if (!Array.isArray(blk.notations)) blk.notations = [];
-      blk.notations = blk.notations.map(n => makeEmptyNotation(song, n));
-
-      if (blk.type === "lyric") {
-        (blk.lines || []).forEach(ln => {
-          if (!Array.isArray(ln.chords)) ln.chords = [];
-          if (!Array.isArray(ln.tones)) ln.tones = [];
-          if (ln.fill && !ln.tones.length) {
-            ln.tones.push({ id: uid("t"), pos: (ln.text || "").length, text: ln.fill });
-            ln.fill = "";
-          }
-          if (!Array.isArray(ln.highlights)) {
-            ln.highlights = [];
-            if (ln.highlight && typeof ln.highlight.start === "number") {
-              ln.highlights.push({ id: uid("h"), start: ln.highlight.start, end: ln.highlight.end, color: "#fef08a" });
-            }
-          }
-          if (ln.notation && typeof ln.notation === "object") {
-            ln.notation = makeEmptyNotation(song, ln.notation);
-          } else {
-            ln.notation = null;
-          }
-        });
-      }
-      migratedBlocks.push(blk);
-    });
-    song.blocks = migratedBlocks;
+    if (blk.type === "lyric") {
+      blk.lines = toArr(blk.lines).map(ln => {
+        if (!ln || typeof ln !== "object") return mk_line_js("");
+        ln.id = ln.id || uid("l");
+        ln.text = ln.text || "";
+        ln.chords = toArr(ln.chords);
+        ln.tones = toArr(ln.tones);
+        if (ln.fill && !ln.tones.length) {
+          ln.tones.push({ id: uid("t"), pos: ln.text.length, text: ln.fill });
+          ln.fill = "";
+        }
+        ln.highlights = toArr(ln.highlights);
+        if (!ln.highlights.length && ln.highlight && typeof ln.highlight.start === "number") {
+          ln.highlights.push({ id: uid("h"), start: ln.highlight.start, end: ln.highlight.end, color: "#fef08a" });
+        }
+        if (ln.notation && typeof ln.notation === "object") {
+          ln.notation = makeEmptyNotation(song, {
+            ...ln.notation,
+            items: toArr(ln.notation.items),
+            imageChords: toArr(ln.notation.imageChords),
+            imageRef: ln.notation.imageRef || ""
+          });
+        } else {
+          ln.notation = null;
+        }
+        return ln;
+      });
+    } else if (blk.type === "instrumental") {
+      blk.voiceNames = toArr(blk.voiceNames);
+      if (!blk.voiceNames.length) blk.voiceNames = ["Melodija"];
+      blk.bars = toArr(blk.bars).map(bar => ({
+        id: (bar && bar.id) || uid("bar"),
+        chord: (bar && bar.chord) || "",
+        chordNote: (bar && bar.chordNote) || "",
+        repeatStart: !!(bar && bar.repeatStart),
+        repeatEnd: !!(bar && bar.repeatEnd),
+        ending: (bar && bar.ending) || "",
+        voices: (bar && bar.voices && typeof bar.voices === "object") ? bar.voices : {}
+      }));
+    }
+    migratedBlocks.push(blk);
   });
+  song.blocks = migratedBlocks;
+  return song;
+}
+
+function normalizeState(raw) {
+  const toArr = RitmoCollab.toArr;
+  const s = raw || {};
+  s.version = 6;
+  s.members = toArr(s.members).filter(m => m && m.id && m.name);
+  RitmoCollab.setMembers(s.members);
+  s.songs = toArr(s.songs).map(normalizeSong).filter(Boolean);
+  s.tagOrders = (s.tagOrders && typeof s.tagOrders === "object") ? s.tagOrders : {};
+  s.deletedSongs = (s.deletedSongs && typeof s.deletedSongs === "object") ? s.deletedSongs : {};
+  s.history = toArr(s.history);
+  s.snapshots = toArr(s.snapshots);
   return s;
 }
 
@@ -309,7 +377,7 @@ function recordBlockMutation(blkId, actionDesc) {
       const latestSong = state.songs.find(x => x.id === s.id);
       const latestBlk = latestSong && latestSong.blocks.find(b => b.id === blkId);
       if (!latestBlk) return;
-      state.history.unshift({
+      const hEntry = {
         id: uid("hist"),
         ts: Date.now(),
         userId: user.id,
@@ -321,13 +389,14 @@ function recordBlockMutation(blkId, actionDesc) {
         action: actionDesc || "Uređen segment",
         beforeBlock,
         afterBlock: JSON.parse(JSON.stringify(latestBlk))
-      });
-      if (state.history.length > 300) state.history.length = 300;
-      if (prefs.autosave) commitSaveNow(true);
+      };
+      state.history.unshift(hEntry);
+      if (state.history.length > 250) state.history.length = 250;
+      RitmoCollab.pushHistoryEntry(hEntry, state.history);
     }, 1800);
     pendingHistoryTimers.set(blkId, t);
   } else if (user && actionDesc) {
-    state.history.unshift({
+    const hEntry2 = {
       id: uid("hist"),
       ts: now,
       userId: user.id,
@@ -339,22 +408,167 @@ function recordBlockMutation(blkId, actionDesc) {
       action: actionDesc,
       beforeBlock: null,
       afterBlock: null
-    });
-    if (state.history.length > 300) state.history.length = 300;
+    };
+    state.history.unshift(hEntry2);
+    if (state.history.length > 250) state.history.length = 250;
+    RitmoCollab.pushHistoryEntry(hEntry2, state.history);
   }
 }
 
+function getEditHist(songId) {
+  if (!editHistoryBySong.has(songId)) {
+    editHistoryBySong.set(songId, { undo: [], redo: [] });
+  }
+  return editHistoryBySong.get(songId);
+}
+
+function canonicalSongJson(song) {
+  return JSON.stringify(song, (k, v) => {
+    if (k === "updatedAt" || k === "updatedBy" || k === "updatedByName" || k === "rev") return undefined;
+    if (k === "imageDataUrl" && typeof v === "string" && v.length > 64) return "img:" + v.length + ":" + v.slice(-16);
+    return v;
+  });
+}
+
+function syncEditBaseline() {
+  clearTimeout(editTypingTimer);
+  editTypingBurst = false;
+  editTypingEl = null;
+  const s = getSong();
+  if (!s) { lastEditSnapshot = null; updateEditUndoButtons(); return; }
+  lastEditSnapshot = {
+    songId: s.id,
+    songJson: JSON.stringify(s),
+    canonJson: canonicalSongJson(s),
+    transposeOffset
+  };
+  updateEditUndoButtons();
+}
+
+function updateEditUndoButtons() {
+  const s = getSong();
+  const hist = s ? getEditHist(s.id) : { undo: [], redo: [] };
+  const uBtn = document.getElementById("editUndoBtn");
+  const rBtn = document.getElementById("editRedoBtn");
+  if (uBtn) uBtn.disabled = hist.undo.length === 0;
+  if (rBtn) rBtn.disabled = hist.redo.length === 0;
+}
+
+function captureEditUndoStep(forceNewStep = false) {
+  if (suppressEditUndoCapture || viewMode !== "edit") return;
+  const s = getSong();
+  if (!s) return;
+  const curJson = JSON.stringify(s);
+  const curCanon = canonicalSongJson(s);
+
+  if (!lastEditSnapshot || lastEditSnapshot.songId !== s.id) {
+    lastEditSnapshot = { songId: s.id, songJson: curJson, canonJson: curCanon, transposeOffset };
+    updateEditUndoButtons();
+    return;
+  }
+
+  if (curCanon === lastEditSnapshot.canonJson && transposeOffset === lastEditSnapshot.transposeOffset) {
+    return;
+  }
+
+  const hist = getEditHist(s.id);
+  const ae = document.activeElement;
+  const isTextInput = !!(ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") &&
+    !["checkbox", "radio", "color", "range", "file"].includes((ae.type || "").toLowerCase()));
+  const isContinuation = !forceNewStep && editTypingBurst && isTextInput && ae === editTypingEl;
+
+  if (!isContinuation) {
+    hist.undo.push({ songJson: lastEditSnapshot.songJson, transposeOffset: lastEditSnapshot.transposeOffset });
+    if (hist.undo.length > 80) hist.undo.shift();
+    hist.redo = [];
+  }
+
+  if (!forceNewStep && isTextInput) {
+    editTypingBurst = true;
+    editTypingEl = ae;
+    clearTimeout(editTypingTimer);
+    editTypingTimer = setTimeout(() => {
+      editTypingBurst = false;
+      editTypingEl = null;
+    }, 750);
+  } else {
+    editTypingBurst = false;
+    editTypingEl = null;
+    clearTimeout(editTypingTimer);
+  }
+
+  lastEditSnapshot = { songId: s.id, songJson: curJson, canonJson: curCanon, transposeOffset };
+  updateEditUndoButtons();
+}
+
+function applyEditSnapshot(songId, snap, toastMsg) {
+  const idx = state.songs.findIndex(s => s.id === songId);
+  if (idx < 0) return;
+  const restored = JSON.parse(snap.songJson);
+  state.songs[idx] = restored;
+  transposeOffset = snap.transposeOffset || 0;
+  lastEditSnapshot = {
+    songId,
+    songJson: JSON.stringify(restored),
+    canonJson: canonicalSongJson(restored),
+    transposeOffset
+  };
+  suppressEditUndoCapture = true;
+  try {
+    saveState(toastMsg, null, false);
+  } finally {
+    suppressEditUndoCapture = false;
+  }
+  closeChordPopover();
+  renderAll();
+  showToast(toastMsg);
+}
+
+function undoEditAction() {
+  const s = getSong(); if (!s) return;
+  const hist = getEditHist(s.id);
+  if (!hist.undo.length) return;
+  clearTimeout(editTypingTimer); editTypingBurst = false; editTypingEl = null;
+  hist.redo.push({ songJson: JSON.stringify(s), transposeOffset });
+  const prev = hist.undo.pop();
+  applyEditSnapshot(s.id, prev, "↶ Poništena zadnja izmjena (Undo)");
+}
+
+function redoEditAction() {
+  const s = getSong(); if (!s) return;
+  const hist = getEditHist(s.id);
+  if (!hist.redo.length) return;
+  clearTimeout(editTypingTimer); editTypingBurst = false; editTypingEl = null;
+  hist.undo.push({ songJson: JSON.stringify(s), transposeOffset });
+  const next = hist.redo.pop();
+  applyEditSnapshot(s.id, next, "↷ Ponovljena izmjena (Redo)");
+}
+
 let saveDebounce = null;
-function saveState(actionDesc = "", blkId = null, forceImmediate = false) {
+function markSongDirty(songId = null, meta = {}) {
+  const sid = songId || (getSong() && getSong().id);
+  if (sid) dirtySongIds.add(sid);
+  if (meta.orderDirty) orderDirtyFlag = true;
+  if (meta.membersDirty) membersDirtyFlag = true;
+  if (meta.deletedIds) meta.deletedIds.forEach(d => pendingDeletedSongIds.add(d));
+}
+
+function saveState(actionDesc = "", blkId = null, forceImmediate = false, meta = {}) {
+  captureEditUndoStep(false);
+  const s = getSong();
+  if (s && !meta.skipSongDirty) dirtySongIds.add(s.id);
+  if (meta.songId) dirtySongIds.add(meta.songId);
+  if (meta.dirtySongIds) meta.dirtySongIds.forEach(id => dirtySongIds.add(id));
+  if (meta.orderDirty) orderDirtyFlag = true;
+  if (meta.membersDirty) membersDirtyFlag = true;
+  if (meta.deletedIds) meta.deletedIds.forEach(d => pendingDeletedSongIds.add(d));
+
   const user = RitmoCollab.getCurrentUser();
   if (blkId || actionDesc) {
     recordBlockMutation(blkId, actionDesc);
-  } else {
-    const s = getSong();
-    if (s) {
-      s.updatedAt = Date.now();
-      if (user) { s.updatedBy = user.id; s.updatedByName = user.name; }
-    }
+  } else if (s) {
+    s.updatedAt = Date.now();
+    if (user) { s.updatedBy = user.id; s.updatedByName = user.name; }
   }
 
   if (!user) {
@@ -364,8 +578,11 @@ function saveState(actionDesc = "", blkId = null, forceImmediate = false) {
   }
 
   if (prefs.autosave || forceImmediate) {
+    // Fast local IndexedDB save; slightly longer cloud debounce (1400ms) while typing to minimize Firebase writes!
+    const isFb = !!RitmoCollab.getFirebaseUrl();
+    const delay = forceImmediate ? 40 : (isFb ? 1400 : 280);
     clearTimeout(saveDebounce);
-    saveDebounce = setTimeout(() => commitSaveNow(true), forceImmediate ? 30 : 280);
+    saveDebounce = setTimeout(() => commitSaveNow(true, "", meta), delay);
   } else {
     hasUnsavedChanges = true;
     updateAutosavePill();
@@ -376,7 +593,25 @@ async function commitSaveNow(silent = false, toastMsg = "Promjene spremljene.", 
   const user = RitmoCollab.getCurrentUser();
   if (!user) { openLoginModal(); return; }
   const prevRev = state.rev || 0;
-  await RitmoCollab.saveSharedState(state, { prevRev, ...extraOpts });
+  const dirtyList = [...dirtySongIds];
+  const delList = [...pendingDeletedSongIds];
+  const ordDirty = orderDirtyFlag || !!extraOpts.orderDirty;
+  const memDirty = membersDirtyFlag || !!extraOpts.membersDirty;
+
+  dirtySongIds.clear();
+  pendingDeletedSongIds.clear();
+  orderDirtyFlag = false;
+  membersDirtyFlag = false;
+
+  await RitmoCollab.saveSharedState(state, {
+    prevRev,
+    activeSongId,
+    dirtySongIds: dirtyList,
+    deletedSongIds: delList,
+    orderDirty: ordDirty,
+    membersDirty: memDirty,
+    ...extraOpts
+  });
   hasUnsavedChanges = false;
   lastSavedAt = Date.now();
   updateAutosavePill();
@@ -575,7 +810,7 @@ function promptAddMemberProfile() {
   }
   state.members.push(obj);
   RitmoCollab.setMembers(state.members);
-  RitmoCollab.saveSharedState(state, { forceOverwrite: false });
+  RitmoCollab.saveSharedState(state, { membersDirty: true });
   if (document.getElementById("loginOverlay").classList.contains("open")) openLoginModal();
   if (document.getElementById("optionsModal").classList.contains("open")) renderOptionsModalBody();
   showToast(`Dodan profil "${obj.name}".`);
@@ -591,7 +826,7 @@ function removeMemberProfile(memberId) {
     RitmoCollab.clearMyPresence();
     RitmoCollab.setCurrentUser(null);
   }
-  RitmoCollab.saveSharedState(state, { forceOverwrite: true });
+  RitmoCollab.saveSharedState(state, { membersDirty: true });
   renderAll();
   if (document.getElementById("optionsModal").classList.contains("open")) renderOptionsModalBody();
 }
@@ -836,10 +1071,10 @@ async function saveFirebaseSyncUrl() {
   if (val) {
     const loaded = await RitmoCollab.loadSharedState(state);
     state = normalizeState(RitmoCollab.mergeSharedStates(state, loaded));
-    await commitSaveNow(true);
+    await commitSaveNow(true, "", { forceFullSync: true, orderDirty: true, membersDirty: true });
     syncMyPresence();
     renderAll();
-    showToast("Live Firebase sinkronizacija povezana!");
+    showToast("Live Firebase v6 sinkronizacija povezana (optimizirano po pjesmi)!");
   } else {
     showToast("Firebase sinkronizacija isključena.");
   }
@@ -847,15 +1082,23 @@ async function saveFirebaseSyncUrl() {
 }
 
 /* --- HISTORY & VERSIONS MODAL (SURGICAL REVERT + FULL SNAPSHOTS) --- */
-function openHistoryModal(tab = null) {
+async function openHistoryModal(tab = null) {
   if (tab) historyActiveTab = tab;
   renderHistoryModalBody();
   document.getElementById("historyModal").classList.add("open");
+  // Lazily fetch cloud history & snapshot metadata ONLY when user opens Povijest (T2)
+  const [remHist, remSnaps] = await Promise.all([
+    RitmoCollab.fetchRemoteHistory(),
+    RitmoCollab.fetchSnapshotList()
+  ]);
+  if (Array.isArray(remHist)) state.history = remHist;
+  if (Array.isArray(remSnaps)) state.snapshots = remSnaps;
+  if (document.getElementById("historyModal").classList.contains("open")) renderHistoryModalBody();
 }
 function closeHistoryModal() { document.getElementById("historyModal").classList.remove("open"); }
 function switchHistoryTab(tab) { historyActiveTab = tab; renderHistoryModalBody(); }
 
-function promptSaveManualSnapshot() {
+async function promptSaveManualSnapshot() {
   const user = RitmoCollab.getCurrentUser();
   if (!user) { openLoginModal(); return; }
   const label = prompt("Naziv verzije (npr. 'Prije probe'):", "Verzija " + formatDateTime(Date.now()));
@@ -870,8 +1113,9 @@ function promptSaveManualSnapshot() {
     songs: JSON.parse(JSON.stringify(state.songs))
   };
   state.snapshots.unshift(snap);
-  if (state.snapshots.length > 50) state.snapshots.length = 50;
-  commitSaveNow(false, `Spremljena verzija "${snap.label}".`, { snapshotEntry: snap });
+  if (state.snapshots.length > 30) state.snapshots.length = 30;
+  await RitmoCollab.saveSnapshot(snap, state.snapshots);
+  showToast(`Spremljena verzija "${snap.label}" (odvojeno od redovnog autosavea).`);
   if (document.getElementById("historyModal").classList.contains("open")) renderHistoryModalBody();
 }
 
@@ -984,27 +1228,33 @@ function revertSingleHistoryItem(histId) {
       beforeBlock: prevState, afterBlock: JSON.parse(JSON.stringify(restored))
     });
   }
+  syncEditBaseline();
   commitSaveNow(false, `Segment "${restored.label || restored.kind}" vraćen!`, { forceOverwrite: true });
   renderWorkspace();
   renderHistoryModalBody();
 }
 
-function restoreSnapshot(snapId) {
-  const sn = (state.snapshots || []).find(x => x.id === snapId);
-  if (!sn || !Array.isArray(sn.songs)) return;
+async function restoreSnapshot(snapId) {
+  const sn = await RitmoCollab.fetchSnapshotFull(snapId);
+  if (!sn || !Array.isArray(sn.songs)) { showToast("Verzija nije pronađena."); return; }
   if (!confirm(`Vratiti sve pjesme na verziju "${sn.label}" (${formatDateTime(sn.ts)})? Trenutno stanje bit će automatski spremljeno kao sigurnosna verzija.`)) return;
 
   const u = RitmoCollab.getCurrentUser();
-  state.snapshots.unshift({
+  const autoSnap = {
     id: uid("snap"), ts: Date.now(),
     userId: u ? u.id : "system", userName: u ? u.name : "Sustav",
     label: "Auto-backup prije vraćanja (" + sn.label + ")",
     songCount: state.songs.length,
     songs: JSON.parse(JSON.stringify(state.songs))
-  });
-  state.songs = JSON.parse(JSON.stringify(sn.songs));
+  };
+  state.snapshots.unshift(autoSnap);
+  await RitmoCollab.saveSnapshot(autoSnap, state.snapshots);
+
+  state.songs = JSON.parse(JSON.stringify(sn.songs)).map(normalizeSong).filter(Boolean);
+  state.deletedSongs = {};
   if (!state.songs.some(s => s.id === activeSongId)) activeSongId = state.songs[0] ? state.songs[0].id : null;
-  commitSaveNow(false, `Vraćena verzija "${sn.label}".`, { forceOverwrite: true });
+  syncEditBaseline();
+  await commitSaveNow(false, `Vraćena verzija "${sn.label}".`, { forceOverwrite: true, orderDirty: true });
   renderAll();
   renderHistoryModalBody();
 }
@@ -1045,12 +1295,31 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && viewMode !== "edit") manageWakeLock(true);
 });
 
-function showToast(msg) {
+function onToastActionClick() {
+  const fn = toastActionFn;
+  toastActionFn = null;
   const t = document.getElementById("toast");
-  t.textContent = msg;
+  if (t) { t.classList.remove("show", "has-action"); }
+  if (typeof fn === "function") fn();
+}
+
+function showToast(msg, actionObj = null) {
+  const t = document.getElementById("toast");
+  if (!t) return;
+  toastActionFn = actionObj && typeof actionObj.onClick === "function" ? actionObj.onClick : null;
+  if (toastActionFn) {
+    t.innerHTML = `<span>${esc(msg)}</span><button class="toast-action-btn" onclick="onToastActionClick()">${esc(actionObj.label || "Poništi")}</button>`;
+    t.classList.add("has-action");
+  } else {
+    t.textContent = msg;
+    t.classList.remove("has-action");
+  }
   t.classList.add("show");
   clearTimeout(t._timer);
-  t._timer = setTimeout(() => t.classList.remove("show"), 2600);
+  t._timer = setTimeout(() => {
+    t.classList.remove("show", "has-action");
+    toastActionFn = null;
+  }, toastActionFn ? 5200 : 2600);
 }
 
 /* ============================================================================
@@ -1140,7 +1409,9 @@ function updateShellClasses() {
 
 function setViewMode(mode) {
   viewMode = mode;
+  stopAutoScroll(false);
   if (mode === "edit") {
+    if (stageFullscreen) toggleStageFullscreen(false);
     RitmoAudio.stopMetronome();
     metroBeatDisplay = "";
     manageWakeLock(false);
@@ -1153,9 +1424,112 @@ function setViewMode(mode) {
     manageWakeLock(true);
   }
   if (mode !== "edit") activeEditBlockId = null;
+  if (mode === "edit") syncEditBaseline();
   syncMyPresence();
   closeChordPopover();
   renderAll();
+}
+
+/* --- F2: PREV / NEXT SONG NAVIGATION IN CURRENT SET / FILTER --- */
+function getActiveSongNavInfo() {
+  const list = getFilteredSongs();
+  const idx = list.findIndex(s => s.id === activeSongId);
+  return { list, idx, total: list.length };
+}
+
+function navigateSong(delta) {
+  const { list, idx, total } = getActiveSongNavInfo();
+  if (total <= 1) return;
+  const nextIdx = idx < 0 ? 0 : (idx + delta + total) % total;
+  selectSong(list[nextIdx].id);
+  const sc = document.querySelector(".workspace-scroll");
+  if (sc) sc.scrollTop = 0;
+}
+
+/* --- F3: AUTO-SCROLL & STAGE FULLSCREEN --- */
+function stopAutoScroll(refreshUi = true) {
+  autoScrollRunning = false;
+  if (autoScrollRaf) { cancelAnimationFrame(autoScrollRaf); autoScrollRaf = null; }
+  autoScrollLastTs = 0;
+  autoScrollFrac = 0;
+  if (refreshUi) { renderSongToolbar(); renderStageFloatBar(); }
+}
+
+function toggleAutoScroll() {
+  if (autoScrollRunning) { stopAutoScroll(true); return; }
+  const sc = document.querySelector(".workspace-scroll");
+  if (!sc) return;
+  autoScrollRunning = true;
+  autoScrollLastTs = performance.now();
+  autoScrollFrac = 0;
+  renderSongToolbar();
+  renderStageFloatBar();
+  const step = (ts) => {
+    if (!autoScrollRunning) return;
+    const dt = Math.min(0.1, (ts - autoScrollLastTs) / 1000);
+    autoScrollLastTs = ts;
+    const spd = Math.max(1, Math.min(10, Number(prefs.autoScrollSpeed) || 3));
+    const pxPerSec = 5 + (spd - 1) * 5.8; // 5 px/s (slow) to ~57 px/s
+    autoScrollFrac += pxPerSec * dt;
+    if (autoScrollFrac >= 1) {
+      const whole = Math.floor(autoScrollFrac);
+      sc.scrollTop += whole;
+      autoScrollFrac -= whole;
+    }
+    if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2) {
+      stopAutoScroll(true);
+      showToast("Kraj pjesme — Auto-scroll zaustavljen.");
+      return;
+    }
+    autoScrollRaf = requestAnimationFrame(step);
+  };
+  autoScrollRaf = requestAnimationFrame(step);
+}
+
+function setAutoScrollSpeed(val) {
+  prefs.autoScrollSpeed = Math.max(1, Math.min(10, Number(val) || 3));
+  savePrefs();
+  renderSongToolbar();
+  renderStageFloatBar();
+}
+
+function toggleStageFullscreen(forceState = null) {
+  stageFullscreen = (forceState === null) ? !stageFullscreen : !!forceState;
+  document.body.classList.toggle("stage-fullscreen", stageFullscreen);
+  renderStageFloatBar();
+  renderSongToolbar();
+}
+
+function renderStageFloatBar() {
+  const bar = document.getElementById("stageFloatBar");
+  if (!bar) return;
+  if (!stageFullscreen || viewMode === "edit") { bar.innerHTML = ""; return; }
+  const nav = getActiveSongNavInfo();
+  const s = getSong();
+  const bpmNum = parseInt((s && s.bpm) || 110, 10) || 110;
+  const metroOn = RitmoAudio.isMetronomeRunning();
+  bar.innerHTML = `
+    <button class="btn btn-xs" onclick="navigateSong(-1)" ${nav.total <= 1 ? "disabled" : ""} title="Prethodna pjesma">◀</button>
+    <span style="font-size:0.78rem;font-weight:800;min-width:34px;text-align:center;">${nav.idx >= 0 ? (nav.idx + 1) : 0}/${nav.total}</span>
+    <button class="btn btn-xs" onclick="navigateSong(1)" ${nav.total <= 1 ? "disabled" : ""} title="Sljedeća pjesma">▶</button>
+    <button class="btn btn-xs ${autoScrollRunning ? 'btn-primary' : ''}" onclick="toggleAutoScroll()" title="Auto-scroll">${autoScrollRunning ? "⏸ Scroll" : "⏬ Scroll"}</button>
+    <button class="btn btn-xs ${metroOn ? 'btn-primary' : ''}" onclick="toggleSongMetronome()" title="Metronom">${bpmNum} BPM</button>
+    <button class="btn btn-xs btn-primary" onclick="toggleStageFullscreen(false)" title="Izađi iz punog ekrana (Esc)">✕ Izađi</button>
+  `;
+}
+
+/* --- F5: CLEAN PRINT / PDF --- */
+function printActiveSong() {
+  stopAutoScroll(false);
+  if (stageFullscreen) toggleStageFullscreen(false);
+  window.print();
+}
+
+/* --- F6: NOTATION PLAYBACK SPEED --- */
+function setNotationSpeed(val) {
+  prefs.notationSpeed = Number(val) || 1;
+  savePrefs();
+  renderWorkspace();
 }
 
 function capturePvSnapshot() {
@@ -1289,6 +1663,8 @@ function getAllTags() {
 function pushLibraryUndo(desc = "") {
   libraryUndoStack.push({
     songs: JSON.parse(JSON.stringify(state.songs)),
+    tagOrders: JSON.parse(JSON.stringify(state.tagOrders || {})),
+    deletedSongs: JSON.parse(JSON.stringify(state.deletedSongs || {})),
     activeSongId,
     desc
   });
@@ -1300,17 +1676,44 @@ function undoLibraryAction() {
   if (!libraryUndoStack.length) return;
   libraryRedoStack.push({
     songs: JSON.parse(JSON.stringify(state.songs)),
+    tagOrders: JSON.parse(JSON.stringify(state.tagOrders || {})),
+    deletedSongs: JSON.parse(JSON.stringify(state.deletedSongs || {})),
     activeSongId
   });
   const snap = libraryUndoStack.pop();
   state.songs = snap.songs;
+  state.tagOrders = snap.tagOrders || {};
+  state.deletedSongs = snap.deletedSongs || {};
   activeSongId = snap.activeSongId && state.songs.some(s => s.id === snap.activeSongId)
     ? snap.activeSongId
     : (state.songs[0] ? state.songs[0].id : null);
   selectedSongIds.clear();
-  saveState("Undo brisanja pjesme", null, true);
+  syncEditBaseline();
+  saveState("Undo brisanja pjesme", null, true, { forceFullSync: true, orderDirty: true });
   renderAll();
   showToast("↶ Vraćeno prethodno stanje popisa pjesama.");
+}
+
+function redoLibraryAction() {
+  if (!libraryRedoStack.length) return;
+  libraryUndoStack.push({
+    songs: JSON.parse(JSON.stringify(state.songs)),
+    tagOrders: JSON.parse(JSON.stringify(state.tagOrders || {})),
+    deletedSongs: JSON.parse(JSON.stringify(state.deletedSongs || {})),
+    activeSongId
+  });
+  const snap = libraryRedoStack.pop();
+  state.songs = snap.songs;
+  state.tagOrders = snap.tagOrders || {};
+  state.deletedSongs = snap.deletedSongs || {};
+  activeSongId = snap.activeSongId && state.songs.some(s => s.id === snap.activeSongId)
+    ? snap.activeSongId
+    : (state.songs[0] ? state.songs[0].id : null);
+  selectedSongIds.clear();
+  syncEditBaseline();
+  saveState("Redo brisanja pjesme", null, true, { forceFullSync: true, orderDirty: true });
+  renderAll();
+  showToast("↷ Ponovljena radnja na popisu pjesama.");
 }
 
 function toggleSidebarSelectMode() {
@@ -1326,14 +1729,63 @@ function toggleSongSelection(e, songId) {
   renderSidebar();
 }
 
+function setSongSortMode(mode) {
+  prefs.songSortMode = mode || "manual";
+  savePrefs();
+  renderSidebar();
+  if (viewMode !== "edit") { renderSongToolbar(); renderStageFloatBar(); }
+}
+
+function songLyricsBlob(s) {
+  const parts = [];
+  if (s.notes) parts.push(s.notes);
+  (s.blocks || []).forEach(b => {
+    if (b.label) parts.push(b.label);
+    if (b.note) parts.push(b.note);
+    if (b.text) parts.push(b.text);
+    if (b.type === "lyric") (b.lines || []).forEach(l => { if (l.text) parts.push(l.text); });
+  });
+  return parts.join(" ").toLowerCase();
+}
+
 function getFilteredSongs() {
   const q = searchQuery.trim().toLowerCase();
-  return state.songs.filter(s => {
+  const mode = prefs.songSortMode || "manual";
+
+  let list = state.songs.filter(s => {
     if (activeTagFilter !== "__ALL__" && !(s.tags || []).includes(activeTagFilter)) return false;
+    s._lyricMatch = false;
     if (!q) return true;
-    const hay = [s.title, s.artist, (s.tags || []).join(" "), s.key].join(" ").toLowerCase();
-    return hay.includes(q);
+    const metaHay = [s.title, s.artist, (s.tags || []).join(" "), s.key].join(" ").toLowerCase();
+    if (metaHay.includes(q)) return true;
+    // F8: Full-text lyric search!
+    if (songLyricsBlob(s).includes(q)) {
+      s._lyricMatch = true;
+      return true;
+    }
+    return false;
   });
+
+  if (mode === "manual") {
+    if (activeTagFilter !== "__ALL__" && state.tagOrders && Array.isArray(state.tagOrders[activeTagFilter])) {
+      const ord = state.tagOrders[activeTagFilter];
+      const rank = new Map(ord.map((id, i) => [id, i]));
+      list = [...list].sort((a, b) => {
+        const ra = rank.has(a.id) ? rank.get(a.id) : 999999;
+        const rb = rank.has(b.id) ? rank.get(b.id) : 999999;
+        return ra - rb;
+      });
+    }
+  } else if (mode === "alpha") {
+    list = [...list].sort((a, b) => (a.title || "").localeCompare(b.title || "", "hr"));
+  } else if (mode === "artist") {
+    list = [...list].sort((a, b) => (a.artist || "žžž").localeCompare(b.artist || "žžž", "hr") || (a.title || "").localeCompare(b.title || "", "hr"));
+  } else if (mode === "updated") {
+    list = [...list].sort((a, b) => (b.updatedAt || b.rev || 0) - (a.updatedAt || a.rev || 0));
+  } else if (mode === "key") {
+    list = [...list].sort((a, b) => (a.key || "").localeCompare(b.key || "", "hr") || (a.title || "").localeCompare(b.title || "", "hr"));
+  }
+  return list;
 }
 
 function selectAllFilteredSongs() {
@@ -1351,36 +1803,106 @@ function deleteSongFromSidebar(e, songId) {
   if (!confirm(`Želite li obrisati pjesmu "${s.title || 'NOVA PJESMA'}"?`)) return;
   pushLibraryUndo(`Obrisana pjesma: ${s.title}`);
   state.songs = state.songs.filter(x => x.id !== songId);
+  if (!state.deletedSongs) state.deletedSongs = {};
+  state.deletedSongs[songId] = Date.now();
   selectedSongIds.delete(songId);
   if (activeSongId === songId) {
     activeSongId = state.songs[0] ? state.songs[0].id : null;
   }
-  saveState(`Obrisana pjesma "${s.title}"`, null, true);
+  syncEditBaseline();
+  saveState(`Obrisana pjesma "${s.title}"`, null, true, { skipSongDirty: true, deletedIds: [songId], orderDirty: true });
   renderAll();
-  showToast(`Pjesma "${s.title}" obrisana. Klikni ↶ za povrat (Undo).`);
+  showToast(`Pjesma "${s.title}" obrisana.`, { label: "↶ Poništi", onClick: undoLibraryAction });
 }
 
 function deleteSelectedSongs() {
   if (!selectedSongIds.size) return;
   const count = selectedSongIds.size;
-  if (!confirm(`Želite li trajno ukloniti ${count} označenih pjesama s popisa? (Možete ih vratiti gumbom ↶ Undo)`)) return;
+  if (!confirm(`Želite li trajno ukloniti ${count} označenih pjesama s popisa?`)) return;
   pushLibraryUndo(`Obrisano ${count} pjesama`);
+  const delIds = [...selectedSongIds];
+  if (!state.deletedSongs) state.deletedSongs = {};
+  const now = Date.now();
+  delIds.forEach(id => { state.deletedSongs[id] = now; });
   state.songs = state.songs.filter(s => !selectedSongIds.has(s.id));
   if (!state.songs.some(s => s.id === activeSongId)) {
     activeSongId = state.songs[0] ? state.songs[0].id : null;
   }
   selectedSongIds.clear();
   sidebarSelectMode = false;
-  saveState(`Obrisano ${count} označenih pjesama`, null, true);
+  syncEditBaseline();
+  saveState(`Obrisano ${count} označenih pjesama`, null, true, { skipSongDirty: true, deletedIds: delIds, orderDirty: true });
   renderAll();
-  showToast(`Obrisano ${count} pjesama. Klikni ↶ za povrat (Undo).`);
+  showToast(`Obrisano ${count} pjesama.`, { label: "↶ Poništi", onClick: undoLibraryAction });
+}
+
+/* --- F2: DRAG & DROP REORDERING OF SONGS (GLOBAL OR PER-TAG ORDER!) --- */
+function onSongDragStart(e, songId) {
+  songDragId = songId;
+  e.dataTransfer.setData("text/plain", "song:" + songId);
+  e.dataTransfer.effectAllowed = "move";
+  e.currentTarget.classList.add("song-dragging");
+}
+function onSongDragEnd() {
+  songDragId = null;
+  document.querySelectorAll(".song-item").forEach(el => el.classList.remove("song-dragging", "song-drop-above", "song-drop-below"));
+}
+function onSongDragOver(e, targetId) {
+  if (!songDragId || songDragId === targetId) return;
+  e.preventDefault();
+  const rect = e.currentTarget.getBoundingClientRect();
+  const above = (e.clientY - rect.top) < rect.height / 2;
+  e.currentTarget.classList.toggle("song-drop-above", above);
+  e.currentTarget.classList.toggle("song-drop-below", !above);
+}
+function onSongDragLeave(e) {
+  e.currentTarget.classList.remove("song-drop-above", "song-drop-below");
+}
+function onSongDrop(e, targetId) {
+  e.preventDefault();
+  const rect = e.currentTarget.getBoundingClientRect();
+  const above = (e.clientY - rect.top) < rect.height / 2;
+  e.currentTarget.classList.remove("song-drop-above", "song-drop-below");
+  if (!songDragId || songDragId === targetId) return;
+
+  if (activeTagFilter !== "__ALL__") {
+    // Reorder within THIS tag/set without disturbing global song order!
+    const currentOrder = getFilteredSongs().map(s => s.id);
+    const fromIdx = currentOrder.indexOf(songDragId);
+    if (fromIdx >= 0) currentOrder.splice(fromIdx, 1);
+    let toIdx = currentOrder.indexOf(targetId);
+    if (toIdx < 0) toIdx = currentOrder.length;
+    else if (!above) toIdx += 1;
+    currentOrder.splice(toIdx, 0, songDragId);
+    if (!state.tagOrders) state.tagOrders = {};
+    state.tagOrders[activeTagFilter] = currentOrder;
+    saveState(`Promijenjen redoslijed seta "${activeTagFilter}"`, null, true, { skipSongDirty: true, orderDirty: true });
+    showToast(`Redoslijed seta "${activeTagFilter}" ažuriran.`);
+  } else {
+    // Reorder global state.songs
+    const fromIdx = state.songs.findIndex(s => s.id === songDragId);
+    if (fromIdx < 0) return;
+    const [moved] = state.songs.splice(fromIdx, 1);
+    let toIdx = state.songs.findIndex(s => s.id === targetId);
+    if (toIdx < 0) toIdx = state.songs.length;
+    else if (!above) toIdx += 1;
+    state.songs.splice(toIdx, 0, moved);
+    saveState("Promijenjen redoslijed pjesama", null, true, { skipSongDirty: true, orderDirty: true });
+  }
+  songDragId = null;
+  renderSidebar();
+  if (viewMode !== "edit") { renderSongToolbar(); renderStageFloatBar(); }
 }
 
 function renderSidebar() {
   const undoBtn = document.getElementById("sidebarUndoBtn");
   if (undoBtn) undoBtn.disabled = libraryUndoStack.length === 0;
+  const redoBtn = document.getElementById("sidebarRedoBtn");
+  if (redoBtn) redoBtn.disabled = libraryRedoStack.length === 0;
   const selBtn = document.getElementById("sidebarSelectBtn");
   if (selBtn) selBtn.classList.toggle("btn-primary", sidebarSelectMode);
+  const sortSel = document.getElementById("sidebarSortSelect");
+  if (sortSel) sortSel.value = prefs.songSortMode || "manual";
 
   const tags = getAllTags();
   const tagBar = document.getElementById("tagFilterBar");
@@ -1391,6 +1913,7 @@ function renderSidebar() {
   tagBar.innerHTML = th;
 
   const filtered = getFilteredSongs();
+  const canDragOrder = (prefs.songSortMode || "manual") === "manual" && !searchQuery.trim();
 
   const batchHost = document.getElementById("sidebarBatchBar");
   if (batchHost) {
@@ -1416,9 +1939,13 @@ function renderSidebar() {
     const viewers = RitmoCollab.getSongViewers(s.id);
     const dots = viewers.length ? `<span class="song-presence-dots">${viewers.map(v => `<span class="avatar-xs" style="background:${esc(v.color)};" title="${esc(v.name)} je na ovoj pjesmi">${esc(v.initials)}</span>`).join("")}</span>` : "";
     const isSel = selectedSongIds.has(s.id);
+    const dragAttrs = canDragOrder
+      ? `draggable="true" ondragstart="onSongDragStart(event,'${s.id}')" ondragend="onSongDragEnd()" ondragover="onSongDragOver(event,'${s.id}')" ondragleave="onSongDragLeave(event)" ondrop="onSongDrop(event,'${s.id}')"`
+      : "";
     return `
-    <div class="song-item ${s.id === activeSongId ? 'active' : ''} ${isSel ? 'is-selected' : ''}" onclick="selectSong('${s.id}')">
+    <div class="song-item ${s.id === activeSongId ? 'active' : ''} ${isSel ? 'is-selected' : ''}" ${dragAttrs} onclick="selectSong('${s.id}')">
       <div style="display:flex;align-items:center;gap:6px;">
+        ${canDragOrder ? `<span class="song-drag-handle" title="Povuci za promjenu redoslijeda${activeTagFilter !== '__ALL__' ? ' u setu ' + esc(activeTagFilter) : ''}">⠿</span>` : ""}
         ${(sidebarSelectMode && viewMode === "edit") ? `<input type="checkbox" class="song-sel-chk" ${isSel ? "checked" : ""} onclick="toggleSongSelection(event,'${s.id}')">` : ""}
         <div class="song-item-title" style="flex:1;margin-bottom:0;">${esc(s.title || "NOVA PJESMA")}</div>
         ${dots}
@@ -1427,6 +1954,7 @@ function renderSidebar() {
       <div class="song-item-sub" style="margin-top:4px;">
         <span class="key-badge">${esc(s.key || "?")}</span>
         <span>${esc(s.artist || "")}</span>
+        ${s._lyricMatch ? `<span class="lyric-match-pill" title="Pronađeno u tekstu pjesme">stih</span>` : ""}
         ${(s.tags || []).map(t => `<span class="mini-tag">${esc(t)}</span>`).join("")}
       </div>
     </div>`;
@@ -1502,8 +2030,12 @@ function renderSongToolbar() {
   const metroOn = RitmoAudio.isMetronomeRunning();
 
   if (viewMode === "edit") {
+    const editHist = getEditHist(song.id);
     tb.innerHTML = `
       <div class="toolbar-group">
+        <button class="btn btn-xs" id="editUndoBtn" onclick="undoEditAction()" ${editHist.undo.length ? "" : "disabled"} title="Poništi zadnju izmjenu u uređivanju (Ctrl/⌘+Z)">↶ Undo</button>
+        <button class="btn btn-xs" id="editRedoBtn" onclick="redoEditAction()" ${editHist.redo.length ? "" : "disabled"} title="Ponovi poništenu izmjenu (Ctrl/⌘+Shift+Z)">↷ Redo</button>
+        <div class="toolbar-sep"></div>
         <span style="font-size:12px;font-weight:700;color:var(--text-muted);">Transpozicija:</span>
         <button class="btn btn-sm" onclick="changeTranspose(-1)">−½</button>
         <span class="key-badge" style="font-size:12.5px;padding:3px 9px;">${esc(effKey)} (${trSign})</span>
@@ -1520,15 +2052,21 @@ function renderSongToolbar() {
     return;
   }
 
-  // READ-ONLY PROBA & GAŽA TOOLBAR: Undo/Redo, Multiple Spacing Styles, Text/Chord Size, Transpose, BPM Metronome, Layers
+  // READ-ONLY PROBA & GAŽA TOOLBAR: Undo/Redo, Prev/Next (F2), Auto-scroll & Fullscreen (F3), Print/PDF (F5), Spacing, Transpose, BPM, Layers
   const toggleBtn = (key, label) => `
     <button class="layer-toggle ${previewLayers[key] ? 'on' : ''}" onclick="togglePreviewLayer('${key}')">
       ${previewLayers[key] ? '☑' : '☐'} ${label}
     </button>`;
   const curSpKey = (prefs.pvSpacingPreset && PV_SPACING_PRESETS[prefs.pvSpacingPreset]) ? prefs.pvSpacingPreset : "normal";
+  const nav = getActiveSongNavInfo();
+  const scrollSpd = Number(prefs.autoScrollSpeed) || 3;
 
   tb.innerHTML = `
     <div class="toolbar-group">
+      <button class="btn btn-xs" onclick="navigateSong(-1)" ${nav.total <= 1 ? "disabled" : ""} title="Prethodna pjesma u trenutnom setu (ili swipe udesno)">◀</button>
+      <span style="font-size:11.5px;font-weight:800;min-width:34px;text-align:center;color:var(--text-muted);" title="Pozicija u trenutnom popisu / setu">${nav.idx >= 0 ? (nav.idx + 1) : 0}/${nav.total}</span>
+      <button class="btn btn-xs" onclick="navigateSong(1)" ${nav.total <= 1 ? "disabled" : ""} title="Sljedeća pjesma u trenutnom setu (ili swipe ulijevo)">▶</button>
+      <div class="toolbar-sep"></div>
       <button class="btn btn-xs" onclick="undoPvSettings()" ${pvUndoStack.length ? "" : "disabled"} title="Poništi zadnju promjenu prikaza (Undo)">↶ Undo</button>
       <button class="btn btn-xs" onclick="redoPvSettings()" ${pvRedoStack.length ? "" : "disabled"} title="Ponovi poništenu promjenu (Redo)">↷ Redo</button>
       <div class="toolbar-sep"></div>
@@ -1544,6 +2082,13 @@ function renderSongToolbar() {
     </div>
 
     <div class="toolbar-group">
+      <button class="btn btn-xs autoscroll-btn ${autoScrollRunning ? 'running' : ''}" onclick="toggleAutoScroll()" title="Lagano automatsko pomicanje pjesme (Auto-scroll)">${autoScrollRunning ? "⏸ Stop scroll" : "⏬ Auto-scroll"}</button>
+      <select class="autoscroll-speed" onchange="setAutoScrollSpeed(this.value)" title="Brzina auto-scrolla (1 = najsporije, 10 = najbrže)">
+        ${[1,2,3,4,5,6,7,8,9,10].map(v => `<option value="${v}" ${scrollSpd === v ? "selected" : ""}>Brzina ${v}</option>`).join("")}
+      </select>
+      <button class="btn btn-xs" onclick="toggleStageFullscreen(true)" title="Sakrij gornje trake za puni prikaz na bini / tabletu">⛶ Puni ekran</button>
+      <button class="btn btn-xs" onclick="printActiveSong()" title="Ispiši ili spremi čist A4 PDF pjesme">🖨 PDF</button>
+      <div class="toolbar-sep"></div>
       <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Tekst:</span>
       <button class="btn btn-xs" onclick="adjustPvSize('pvLyricSize', -1, 12, 28)">A−</button>
       <span style="font-size:11.5px;font-weight:700;min-width:24px;text-align:center;">${prefs.pvLyricSize}</span>
@@ -1574,6 +2119,7 @@ function renderSongToolbar() {
       ${toggleBtn("audio", "Audio")}
     </div>
   `;
+  renderStageFloatBar();
 }
 
 function renderWorkspace() {
@@ -1814,13 +2360,13 @@ function onDropBlockTypeOntoChunk(e, chunkId) {
 function buildBlockFromChunkText(kind, chunkText) {
   const rawLines = chunkText.replace(/\r/g, "").split("\n").map(x => x.trim()).filter(Boolean);
   if (kind === "NAPOMENA") {
-    return { id: uid("b"), type: "note", kind: "NAPOMENA", label: "NAPOMENA", text: chunkText };
+    return { id: uid("b"), type: "note", kind: "NAPOMENA", label: "NAPOMENA", text: chunkText, notations: [] };
   }
   if (kind === "PONOVI DIO") {
-    return { id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: rawLines[0] || "2X REF", detail: rawLines.slice(1).join(" ") };
+    return { id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: rawLines[0] || "2X REF", detail: rawLines.slice(1).join(" "), notations: [] };
   }
   if (kind === "MODULACIJA") {
-    return { id: uid("b"), type: "modulation", kind: "MODULACIJA", label: rawLines.join(" ") || "Modulacija pol tona gore", transitionChords: "", transitionNote: "prijelaz", semitones: 1 };
+    return { id: uid("b"), type: "modulation", kind: "MODULACIJA", label: rawLines.join(" ") || "Modulacija pol tona gore", transitionChords: "", transitionNote: "prijelaz", semitones: 1, notations: [] };
   }
 
   // Smart chords-only instrumental detection for UVOD / FOR / MEĐUIGRA
@@ -1843,7 +2389,7 @@ function buildBlockFromChunkText(kind, chunkText) {
         if (cleanChord) bars.push({ id: uid("bar"), chord: cleanChord, chordNote: "", repeatStart: repS, repeatEnd: repE, ending: "", voices: { "Melodija": "" } });
       });
       if (bars.length) {
-        return { id: uid("b"), type: "instrumental", kind, label, repeat, note: "", audio: null, voiceNames: ["Melodija"], bars };
+        return { id: uid("b"), type: "instrumental", kind, label, repeat, note: "", audio: null, notations: [], voiceNames: ["Melodija"], bars };
       }
     }
   }
@@ -1859,7 +2405,7 @@ function buildBlockFromChunkText(kind, chunkText) {
   const lines = parseRawChordLyricBlock(bodyStr);
   return {
     id: uid("b"), type: "lyric", kind, label,
-    repeat: repeat || (kind === "REFREN" ? "2X" : ""), note: "", audio: null, lines
+    repeat: repeat || (kind === "REFREN" ? "2X" : ""), note: "", audio: null, notations: [], lines
   };
 }
 
@@ -2087,19 +2633,38 @@ function renderLyricLineSegments(blkId, line, interactive) {
     return `<span class="cp-chord-slot">${out}</span>`;
   }
 
+  // F4: Compute character ranges anchored to embedded 'part' notations on this line!
+  const anchorRanges = [];
+  const showNotAnchors = interactive || previewLayers.notation;
+  if (showNotAnchors && song) {
+    const parentBlk = (song.blocks || []).find(b => b.id === blkId);
+    const lowTxt = text.toLowerCase();
+    ((parentBlk && parentBlk.notations) || []).forEach(n => {
+      if (n.position === "part" && n.lineId === line.id && n.anchorText && n.anchorText.trim()) {
+        const needle = n.anchorText.trim().toLowerCase();
+        const fIdx = lowTxt.indexOf(needle);
+        if (fIdx >= 0) anchorRanges.push({ start: fIdx, end: fIdx + needle.length, label: n.label || "Note" });
+      }
+    });
+  }
+  function isAnchoredChar(idx) { return anchorRanges.some(r => idx >= r.start && idx < r.end); }
+  function isAnchorEndChar(idx) { return anchorRanges.some(r => idx === r.end - 1); }
+
   function renderChars(startIdx, endIdx) {
     let out = "";
     for (let i = startIdx; i < endIdx; i++) {
       const ch = text[i];
       const bgCol = showHighlights ? getHighlightColorAt(line, i) : null;
       const bgCss = bgCol ? `background:${esc(bgCol)};color:#111827;border-radius:2px;` : "";
+      const ancCls = isAnchoredChar(i) ? " not-anchor-char" : "";
+      const ancBadge = isAnchorEndChar(i) ? `<span class="not-anchor-badge-inline" title="Vezano uz notni zapis">🎼</span>` : "";
       if (interactive) {
-        out += `<span class="cp-char" style="${bgCss}" data-blk="${blkId}" data-line="${line.id}" data-pos="${i}"
+        out += `<span class="cp-char${ancCls}" style="${bgCss}" data-blk="${blkId}" data-line="${line.id}" data-pos="${i}"
                   ondragover="onCharDragOver(event)" ondragleave="onCharDragLeave(event)"
                   ondrop="onCharDrop(event,'${blkId}','${line.id}',${i})"
-                  onclick="openItemPopover(event,'${blkId}','${line.id}',${i},'chord',null)">${esc(ch)}</span>`;
+                  onclick="openItemPopover(event,'${blkId}','${line.id}',${i},'chord',null)">${esc(ch)}</span>${ancBadge}`;
       } else {
-        out += bgCol ? `<span style="${bgCss}">${esc(ch)}</span>` : esc(ch);
+        out += (bgCol || ancCls) ? `<span class="${ancCls.trim()}" style="${bgCss}">${esc(ch)}</span>${ancBadge}` : (esc(ch) + ancBadge);
       }
     }
     return out;
@@ -2682,6 +3247,11 @@ function renderEmbeddedNotationEditor(blk, notObj, attachedLine = null) {
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" onclick="playNotationById('${notId}')">🎸 Odsviraj (gitara)</button>
           <button class="btn btn-sm" onclick="stopNotationPlayback('${notId}')">■ Stop</button>
+          <select class="not-speed-select" onchange="setNotationSpeed(this.value)" title="Brzina reprodukcije nota za vježbanje">
+            <option value="0.5" ${(Number(prefs.notationSpeed) || 1) === 0.5 ? "selected" : ""}>50%</option>
+            <option value="0.75" ${(Number(prefs.notationSpeed) || 1) === 0.75 ? "selected" : ""}>75%</option>
+            <option value="1" ${(Number(prefs.notationSpeed) || 1) === 1 ? "selected" : ""}>100%</option>
+          </select>
           <label class="btn btn-sm" style="margin:0;">
             📷 Slika nota
             <input type="file" accept="image/*" style="display:none;" onchange="uploadNotationImage(event, '${notId}')">
@@ -2768,7 +3338,7 @@ function renderEmbeddedNotationEditor(blk, notObj, attachedLine = null) {
   `;
 }
 
-/* --- TWO-WAY SYNC: INSTRUMENTAL BARS (UVOD/FOR/MEĐUIGRA) <-> EMBEDDED NOTATION --- */
+/* --- TWO-WAY SYNC: INSTRUMENTAL BARS (UVOD/FOR/MEĐUIGRA) <-> EMBEDDED NOTATION (T5 FIXED) --- */
 function syncNotationToInstrumentalBars(blk, notObj, updateDomOnly = false) {
   if (!blk || blk.type !== "instrumental" || !notObj || !notObj.linkedVoice) return;
   const voice = notObj.linkedVoice;
@@ -2776,6 +3346,11 @@ function syncNotationToInstrumentalBars(blk, notObj, updateDomOnly = false) {
   const keyStr = notObj.key || (s && s.key) || "C";
   const measures = RitmoNotation.splitIntoMeasures(notObj.items || []);
   if (!Array.isArray(blk.bars)) blk.bars = [];
+
+  // T5: Trim extra bars if user deleted measures from the notation!
+  if (measures.length > 0 && blk.bars.length > measures.length) {
+    blk.bars.length = measures.length;
+  }
 
   measures.forEach((ms, mIdx) => {
     if (!blk.bars[mIdx]) {
@@ -2794,7 +3369,6 @@ function syncNotationToInstrumentalBars(blk, notObj, updateDomOnly = false) {
     const barChords = ms.items.map(it => it.chord).filter(Boolean);
     if (barChords.length) bar.chord = barChords.join(" ");
 
-    // Live DOM update for flicker-free arrow-key shifting!
     if (updateDomOnly) {
       const inp = document.querySelector(`input[data-blk-voice="${blk.id}"][data-bar-idx="${mIdx}"][data-voice="${CSS.escape(voice)}"]`);
       if (inp) inp.value = bar.voices[voice];
@@ -2805,17 +3379,23 @@ function syncNotationToInstrumentalBars(blk, notObj, updateDomOnly = false) {
 }
 
 function parseInstrumentalBarsToItems(blk, voiceName, existingItems = []) {
-  const existingNotes = (existingItems || []).filter(it => it.kind === "note");
-  let noteCursor = 0;
+  // T5: Match per-bar so inserting a note in bar 1 NEVER shifts octaves/durations of subsequent bars!
+  const s = getSong();
+  const keyStr = (s && s.key) || "C";
+  const existingMeasures = RitmoNotation.splitIntoMeasures(existingItems || []);
   const items = [];
   (blk.bars || []).forEach((bar, bi) => {
     if (bar.repeatStart) items.push({ kind: "bar", barType: "|:" });
     else if (bi > 0) items.push({ kind: "bar", barType: "|" });
 
+    const prevMeasureNotes = (existingMeasures[bi] ? existingMeasures[bi].items : []).filter(it => it.kind === "note");
+    const usedPrev = new Set();
+
     const chord = (bar.chord || "").trim();
     const rawStr = ((bar.voices && bar.voices[voiceName]) || "").trim();
     const tokens = rawStr ? rawStr.split(/[\s,]+/).filter(Boolean) : [];
     let added = 0;
+    let noteIdxInBar = 0;
     tokens.forEach(tok => {
       const clean = tok.replace(/\{[^}]*\}|\[[^\]]*\]/g, "");
       if (/^r(?:\/(\d+)(\.?))?$/i.test(clean)) {
@@ -2826,7 +3406,23 @@ function parseInstrumentalBarsToItems(blk, voiceName, existingItems = []) {
       }
       const m = clean.match(/^([A-H])([#b]?)(\d)?(?:\/(\d+)(\.?))?$/);
       if (m) {
-        const prev = existingNotes[noteCursor];
+        const wantName = (m[1] === "B" && !m[2]) ? "B" : (m[1] + m[2]);
+        // First try same index if pitch name matches, else nearest unused matching pitch name in same bar, else same index
+        let prev = null;
+        if (prevMeasureNotes[noteIdxInBar] && !usedPrev.has(noteIdxInBar) &&
+            RitmoNotation.midiToEuNoteName(prevMeasureNotes[noteIdxInBar].midi, keyStr) === wantName) {
+          prev = prevMeasureNotes[noteIdxInBar];
+          usedPrev.add(noteIdxInBar);
+        } else {
+          const foundI = prevMeasureNotes.findIndex((pn, pi) => !usedPrev.has(pi) && RitmoNotation.midiToEuNoteName(pn.midi, keyStr) === wantName);
+          if (foundI >= 0) {
+            prev = prevMeasureNotes[foundI];
+            usedPrev.add(foundI);
+          } else if (prevMeasureNotes[noteIdxInBar] && !usedPrev.has(noteIdxInBar)) {
+            prev = prevMeasureNotes[noteIdxInBar];
+            usedPrev.add(noteIdxInBar);
+          }
+        }
         const oct = m[3] ? parseInt(m[3], 10) : (prev ? Math.floor(prev.midi / 12) - 1 : 4);
         const dur = m[4] ? parseInt(m[4], 10) : (prev ? (prev.dur || 8) : 8);
         const dotted = m[5] ? true : (prev ? !!prev.dotted : false);
@@ -2836,7 +3432,7 @@ function parseInstrumentalBarsToItems(blk, voiceName, existingItems = []) {
           dur, dotted,
           chord: added === 0 ? chord : ""
         });
-        noteCursor++;
+        noteIdxInBar++;
         added++;
       }
     });
@@ -3065,7 +3661,7 @@ function playNotationById(notId) {
   RitmoAudio.playSequence(ctx.notObj.items, ctx.notObj.tempo || ctx.song.bpm || 115, transposeOffset, (idx) => {
     ui.playingIdx = idx;
     updateNotationSvgInPlace(notId);
-  });
+  }, Number(prefs.notationSpeed) || 1);
 }
 
 function stopNotationPlayback(notId) {
@@ -3081,16 +3677,29 @@ window.addEventListener("keydown", (e) => {
   const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-  // Proba / Gaža Undo & Redo
-  if (viewMode !== "edit" && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+  // F3: Escape exits Stage Fullscreen
+  if (e.key === "Escape" && stageFullscreen) {
     e.preventDefault();
-    if (e.shiftKey) redoPvSettings();
-    else undoPvSettings();
+    toggleStageFullscreen(false);
     return;
   }
-  if (viewMode !== "edit" && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+
+  // Undo & Redo shortcuts (Edit mode & Proba / Gaža)
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
     e.preventDefault();
-    redoPvSettings();
+    if (viewMode === "edit") {
+      if (e.shiftKey) redoEditAction();
+      else undoEditAction();
+    } else {
+      if (e.shiftKey) redoPvSettings();
+      else undoPvSettings();
+    }
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+    e.preventDefault();
+    if (viewMode === "edit") redoEditAction();
+    else redoPvSettings();
     return;
   }
 
@@ -3145,7 +3754,12 @@ function renderPreviewNotationBox(song, notObj, prefFlat) {
           <span style="font-size:12px;font-weight:900;color:var(--accent);">🎼 ${esc(notObj.label || "NOTNI ZAPIS")}</span>
           ${notObj.position === "part" && notObj.anchorText ? `<span class="not-anchor-badge">Uz: "${esc(notObj.anchorText)}"</span>` : ""}
         </div>
-        ${hasItems ? `<div style="display:flex;gap:4px;">
+        ${hasItems ? `<div style="display:flex;gap:4px;align-items:center;">
+          <select class="not-speed-select" onchange="setNotationSpeed(this.value)" title="Brzina vježbanja">
+            <option value="0.5" ${(Number(prefs.notationSpeed) || 1) === 0.5 ? "selected" : ""}>50%</option>
+            <option value="0.75" ${(Number(prefs.notationSpeed) || 1) === 0.75 ? "selected" : ""}>75%</option>
+            <option value="1" ${(Number(prefs.notationSpeed) || 1) === 1 ? "selected" : ""}>100%</option>
+          </select>
           <button class="btn btn-xs" onclick="playNotationById('${notObj.id}')">🎸 Odsviraj</button>
           <button class="btn btn-xs" onclick="stopNotationPlayback('${notObj.id}')">■</button>
         </div>` : ""}
@@ -3301,11 +3915,15 @@ function renderPreviewSheet(song) {
    ============================================================================ */
 function setTagFilter(t) { activeTagFilter = t; renderSidebar(); }
 function onSearchInput(v) { searchQuery = v; renderSidebar(); }
-function selectSong(id) {
+async function selectSong(id) {
   RitmoAudio.stopMetronome();
   RitmoAudio.stopSequence();
+  stopAutoScroll(false);
   activeSongId = id; activeEditBlockId = null; transposeOffset = 0; expandedLineIds.clear();
-  focusedNotationId = null; closeChordPopover(); syncMyPresence(); renderAll();
+  focusedNotationId = null; closeChordPopover();
+  const sg = getSong();
+  if (sg) await RitmoCollab.hydrateSongImages(sg);
+  syncEditBaseline(); syncMyPresence(); renderAll();
 }
 
 function createNewSong() {
@@ -3313,17 +3931,18 @@ function createNewSong() {
     id: uid("song"), title: "NOVA PJESMA", artist: "", key: "G", meter: "4/4", bpm: "115",
     tags: activeTagFilter !== "__ALL__" ? [activeTagFilter] : [], yt: "", audioLinks: [], notes: "",
     blocks: [
-      { id: uid("b"), type: "lyric", kind: "STROFA", label: "STROFA 1", repeat: "", note: "", audio: null,
+      { id: uid("b"), type: "lyric", kind: "STROFA", label: "STROFA 1", repeat: "", note: "", audio: null, notations: [],
         lines: [ mk_line_js("Upišite ili zalijepite tekst stiha ovdje…") ]
       },
-      { id: uid("b"), type: "lyric", kind: "REFREN", label: "REFREN", repeat: "2X", note: "", audio: null,
+      { id: uid("b"), type: "lyric", kind: "REFREN", label: "REFREN", repeat: "2X", note: "", audio: null, notations: [],
         lines: [ mk_line_js("Tekst refrena…") ]
       }
     ]
   };
   state.songs.unshift(s);
   activeSongId = s.id; transposeOffset = 0; viewMode = "edit";
-  saveState("Stvorena nova pjesma"); syncMyPresence(); renderAll(); showToast("Stvorena nova pjesma.");
+  syncEditBaseline();
+  saveState("Stvorena nova pjesma", null, true, { songId: s.id, orderDirty: true }); syncMyPresence(); renderAll(); showToast("Stvorena nova pjesma.");
 }
 
 function mk_line_js(text) {
@@ -3335,17 +3954,24 @@ function duplicateActiveSong() {
   const copy = JSON.parse(JSON.stringify(s));
   copy.id = uid("song"); copy.title = s.title + " (kopija)";
   state.songs.unshift(copy); activeSongId = copy.id;
-  saveState(); renderAll(); showToast("Pjesma duplicirana.");
+  syncEditBaseline();
+  saveState("Pjesma duplicirana", null, true, { songId: copy.id, orderDirty: true }); renderAll(); showToast("Pjesma duplicirana.");
 }
 
 function deleteActiveSong() {
   const s = getSong(); if (!s) return;
   if (!confirm(`Želite li obrisati pjesmu "${s.title}"?`)) return;
   pushLibraryUndo(`Obrisana pjesma: ${s.title}`);
-  state.songs = state.songs.filter(x => x.id !== s.id);
-  selectedSongIds.delete(s.id);
+  const delId = s.id;
+  if (!state.deletedSongs) state.deletedSongs = {};
+  state.deletedSongs[delId] = Date.now();
+  state.songs = state.songs.filter(x => x.id !== delId);
+  selectedSongIds.delete(delId);
   activeSongId = state.songs[0] ? state.songs[0].id : null;
-  saveState(`Obrisana pjesma "${s.title}"`, null, true); renderAll(); showToast("Pjesma obrisana. Klikni ↶ za povrat (Undo).");
+  syncEditBaseline();
+  saveState(`Obrisana pjesma "${s.title}"`, null, true, { skipSongDirty: true, deletedIds: [delId], orderDirty: true });
+  renderAll();
+  showToast(`Pjesma "${s.title}" obrisana.`, { label: "↶ Poništi", onClick: undoLibraryAction });
 }
 
 function updateSongField(field, val) {
@@ -3383,8 +4009,18 @@ function addSongAudio() {
 }
 function removeSongAudio(idx) { const s = getSong(); if (!s) return; s.audioLinks.splice(idx, 1); saveState(); renderWorkspace(); }
 
-function changeTranspose(delta) { if (viewMode !== "edit") pushPvUndo(); transposeOffset = ((transposeOffset + delta + 18) % 12) - 6; renderSongToolbar(); renderRightPalette(); renderWorkspace(); }
-function resetTranspose() { if (viewMode !== "edit") pushPvUndo(); transposeOffset = 0; renderSongToolbar(); renderRightPalette(); renderWorkspace(); }
+function changeTranspose(delta) {
+  if (viewMode !== "edit") pushPvUndo();
+  transposeOffset = ((transposeOffset + delta + 18) % 12) - 6;
+  if (viewMode === "edit") captureEditUndoStep(true);
+  renderSongToolbar(); renderRightPalette(); renderWorkspace();
+}
+function resetTranspose() {
+  if (viewMode !== "edit") pushPvUndo();
+  transposeOffset = 0;
+  if (viewMode === "edit") captureEditUndoStep(true);
+  renderSongToolbar(); renderRightPalette(); renderWorkspace();
+}
 
 /* --- RIGHT PALETTE: QUICK NOTES & MARKER --- */
 function toggleQuickNote(n) { activeQuickNote = (activeQuickNote === n) ? "" : n; renderRightPalette(); }
@@ -3446,14 +4082,18 @@ function highlightCurrentTextSelection() {
   const blk = s && s.blocks.find(b => b.id === targetBlk);
   const line = blk && blk.lines.find(l => l.id === targetLine);
   if (!line) return;
+  if (!acquireBlockLock(targetBlk)) return;
+  captureBlockBefore(targetBlk);
   if (!Array.isArray(line.highlights)) line.highlights = [];
   line.highlights.push({ id: uid("h"), start: minPos, end: maxPos, color: activeHighlightColor });
   sel.removeAllRanges();
-  saveState(); renderWorkspace();
+  saveState("Obojen dio teksta", targetBlk); renderWorkspace();
   showToast("Označeni dio teksta obojen!");
 }
 
 function addLineHighlightManual(blkId, lineId) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s && s.blocks.find(b => b.id === blkId);
   const line = blk && blk.lines.find(l => l.id === lineId); if (!line) return;
   const col = document.getElementById("hlCol_" + lineId)?.value || activeHighlightColor;
@@ -3462,14 +4102,16 @@ function addLineHighlightManual(blkId, lineId) {
   if (en <= st) { showToast("Raspon znakova mora biti veći od 0."); return; }
   if (!Array.isArray(line.highlights)) line.highlights = [];
   line.highlights.push({ id: uid("h"), start: st, end: en, color: col });
-  saveState(); renderWorkspace();
+  saveState("Obojen raspon teksta", blkId); renderWorkspace();
 }
 
 function removeLineHighlight(blkId, lineId, hi) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s && s.blocks.find(b => b.id === blkId);
   const line = blk && blk.lines.find(l => l.id === lineId); if (!line) return;
   line.highlights.splice(hi, 1);
-  saveState(); renderWorkspace();
+  saveState("Uklonjena boja teksta", blkId); renderWorkspace();
 }
 
 /* --- 10 STRUCTURE BLOCKS CREATION & DRAG-AND-DROP --- */
@@ -3479,14 +4121,14 @@ function makeNewBlock(kind) {
   if (kind === "STROFA" || kind === "REFREN" || kind === "PRIJELAZ") {
     return {
       id: uid("b"), type: "lyric", kind, label: kind,
-      repeat: kind === "REFREN" ? "2X" : "", note: "", audio: null,
+      repeat: kind === "REFREN" ? "2X" : "", note: "", audio: null, notations: [],
       lines: [ mk_line_js(kind === "REFREN" ? "Stih refrena…" : "Novi stih…") ]
     };
   }
   if (kind === "UVOD" || kind === "FOR" || kind === "MEĐUIGRA") {
     return {
       id: uid("b"), type: "instrumental", kind, label: kind,
-      repeat: kind === "FOR" ? "2X" : "", note: "", audio: null,
+      repeat: kind === "FOR" ? "2X" : "", note: "", audio: null, notations: [],
       voiceNames: ["Melodija"],
       bars: [
         { id: uid("bar"), chord: key, chordNote: "", repeatStart: true, repeatEnd: false, ending: "", voices: { "Melodija": "" } },
@@ -3547,7 +4189,9 @@ function onBlockZoneDrop(e, insertIdx) {
 function moveBlock(bIdx, dir) {
   const s = getSong(); if (!s) return;
   const ni = bIdx + dir; if (ni < 0 || ni >= s.blocks.length) return;
-  const [b] = s.blocks.splice(bIdx, 1); s.blocks.splice(ni, 0, b); saveState(); renderWorkspace();
+  const blk = s.blocks[bIdx];
+  if (blk && !acquireBlockLock(blk.id)) return;
+  const [b] = s.blocks.splice(bIdx, 1); s.blocks.splice(ni, 0, b); saveState("Pomaknut blok"); renderWorkspace();
 }
 function duplicateBlock(bIdx) {
   const s = getSong(); if (!s) return;
@@ -3564,7 +4208,7 @@ function duplicateBlock(bIdx) {
   if (copy.lines) copy.lines.forEach(l => { if (l.notation) l.notation.id = uid("not"); });
   s.blocks.splice(bIdx + 1, 0, copy); saveState(); renderWorkspace();
 }
-function deleteBlock(bIdx) { const s = getSong(); if (!s) return; s.blocks.splice(bIdx, 1); saveState(); renderWorkspace(); }
+function deleteBlock(bIdx) { const s = getSong(); if (!s) return; const blk = s.blocks[bIdx]; if (blk && !acquireBlockLock(blk.id)) return; s.blocks.splice(bIdx, 1); saveState("Obrisan blok"); renderWorkspace(); }
 function updateBlockField(blkId, field, val) {
   if (!acquireBlockLock(blkId)) return;
   captureBlockBefore(blkId);
@@ -3574,10 +4218,12 @@ function updateBlockField(blkId, field, val) {
   if (field === "meter") renderWorkspace();
 }
 function setBlockAudio(blkId) {
+  if (!acquireBlockLock(blkId)) return;
   const name = prompt("Naziv audio snimke za ovaj dio (npr. Forspil.m4a):"); if (!name) return;
   const url = prompt("Link na snimku:", "https://");
+  captureBlockBefore(blkId);
   const s = getSong(); const b = s && s.blocks.find(x => x.id === blkId); if (!b) return;
-  b.audio = { name: name.trim(), url: (url || "").trim() }; saveState(); renderWorkspace();
+  b.audio = { name: name.trim(), url: (url || "").trim() }; saveState("Dodan audio link u blok", blkId); renderWorkspace();
 }
 function clearBlockAudio(blkId) { updateBlockField(blkId, "audio", null); renderWorkspace(); }
 
@@ -3811,9 +4457,11 @@ function toggleLineEditor(lineId) {
   renderWorkspace();
 }
 function addLyricLine(blkId) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
   const nl = mk_line_js("Novi stih…");
-  blk.lines.push(nl); expandedLineIds.add(nl.id); saveState(); renderWorkspace();
+  blk.lines.push(nl); expandedLineIds.add(nl.id); saveState("Dodan novi stih", blkId); renderWorkspace();
 }
 function updateLineField(blkId, lineId, field, val) {
   if (!acquireBlockLock(blkId)) return;
@@ -3830,28 +4478,46 @@ function updateLineField(blkId, lineId, field, val) {
   if (st) st.innerHTML = renderLyricStageInner(blkId, line);
 }
 function clearLineChords(blkId, lineId) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId);
   const line = blk && blk.lines.find(l => l.id === lineId); if (!line) return;
-  line.chords = []; saveState(); renderWorkspace();
+  line.chords = []; saveState("Očišćeni akordi u stihu", blkId); renderWorkspace();
 }
 function moveLine(blkId, lIdx, dir) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
   const ni = lIdx + dir; if (ni < 0 || ni >= blk.lines.length) return;
-  const [ln] = blk.lines.splice(lIdx, 1); blk.lines.splice(ni, 0, ln); saveState(); renderWorkspace();
+  const [ln] = blk.lines.splice(lIdx, 1); blk.lines.splice(ni, 0, ln); saveState("Pomaknut stih", blkId); renderWorkspace();
 }
 function deleteLine(blkId, lIdx) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
-  blk.lines.splice(lIdx, 1); saveState(); renderWorkspace();
+  blk.lines.splice(lIdx, 1); saveState("Obrisan stih", blkId); renderWorkspace();
 }
 
 function addBar(blkId) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
   const voices = {}; (blk.voiceNames || ["Melodija"]).forEach(v => voices[v] = "");
   blk.bars.push({ id: uid("bar"), chord: "", chordNote: "", repeatStart: false, repeatEnd: false, ending: "", voices });
-  saveState(); renderWorkspace();
+  syncLinkedNotationsFromBars(blk);
+  saveState("Dodan takt", blkId); renderWorkspace();
 }
-function deleteBar(blkId, idx) { const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return; blk.bars.splice(idx, 1); saveState(); renderWorkspace(); }
+function deleteBar(blkId, idx) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
+  const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
+  blk.bars.splice(idx, 1);
+  syncLinkedNotationsFromBars(blk);
+  saveState("Obrisan takt", blkId); renderWorkspace();
+}
 function toggleBarFlag(blkId, barId, flag) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId);
   const bar = blk && blk.bars.find(x => x.id === barId); if (!bar) return;
   bar[flag] = !bar[flag]; syncLinkedNotationsFromBars(blk); saveState("Ažurirana repeticija takta", blkId); renderWorkspace();
@@ -3886,18 +4552,24 @@ function updateBarVoice(blkId, barId, vName, val) {
   saveState("Uređeni tonovi u dionici " + vName, blkId);
 }
 function addVoice(blkId) {
+  if (!acquireBlockLock(blkId)) return;
   const name = prompt("Naziv nove dionice (npr. 1. glas, 2. glas):"); if (!name) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
   if (!blk.voiceNames) blk.voiceNames = ["Melodija"];
   if (!blk.voiceNames.includes(name.trim())) blk.voiceNames.push(name.trim());
-  saveState(); renderWorkspace();
+  saveState("Dodana dionica " + name.trim(), blkId); renderWorkspace();
 }
 function removeVoice(blkId, vi) {
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId);
   if (!blk || blk.voiceNames.length <= 1) return;
-  blk.voiceNames.splice(vi, 1); saveState(); renderWorkspace();
+  const removedName = blk.voiceNames[vi];
+  blk.voiceNames.splice(vi, 1); saveState("Uklonjena dionica " + removedName, blkId); renderWorkspace();
 }
 function quickImportBars(blkId) {
+  if (!acquireBlockLock(blkId)) return;
   const chordsRaw = prompt("Akordi po taktovima odvojeni znakom | (npr. Em | Am | D | G):");
   if (chordsRaw === null) return;
   const notesRaw = prompt("Tonovi melodije po taktovima odvojeni znakom | (opcionalno):") || "";
@@ -3905,13 +4577,15 @@ function quickImportBars(blkId) {
   const nArr = notesRaw.split("|").map(x => x.trim());
   const len = Math.max(cArr.length, nArr.filter(Boolean).length);
   if (!len) return;
+  captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId);
   const v0 = (blk.voiceNames && blk.voiceNames[0]) || "Melodija";
   for (let i = 0; i < len; i++) {
     const voices = {}; voices[v0] = nArr[i] || "";
     blk.bars.push({ id: uid("bar"), chord: cArr[i] || "", chordNote: "", repeatStart: false, repeatEnd: false, ending: "", voices });
   }
-  saveState(); renderWorkspace();
+  syncLinkedNotationsFromBars(blk);
+  saveState("Brzi unos taktova", blkId); renderWorkspace();
 }
 function convertInstrumentalToNotation(blkId, voiceOverride = null) {
   if (!acquireBlockLock(blkId)) return;
@@ -4091,7 +4765,7 @@ function runSmartImport() {
   if (/^#\s+.+/m.test(raw) && !document.getElementById("importTitle").value.trim()) {
     const importedCount = importMarkdownSongs(raw);
     if (importedCount > 0) {
-      closeImportModal(); saveState(); renderAll();
+      syncEditBaseline(); closeImportModal(); saveState("Uvezene pjesme iz .md", null, true, { forceFullSync: true, orderDirty: true }); renderAll();
       showToast(`Uvezeno ${importedCount} pjesama iz .md datoteke!`);
       return;
     }
@@ -4120,11 +4794,11 @@ function runSmartImport() {
       else if (/PRIJELAZ/i.test(label)) kind = "PRIJELAZ";
       bodyChunk = cTrim.split("\n").slice(1).join("\n").trim();
       if (!bodyChunk) {
-        blocks.push({ id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: (repeat ? repeat + " " : "") + label, detail: "" });
+        blocks.push({ id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: (repeat ? repeat + " " : "") + label, detail: "", notations: [] });
         return;
       }
     } else { verseIdx++; }
-    blocks.push({ id: uid("b"), type: "lyric", kind, label, repeat, note: "", audio: null, lines: parseRawChordLyricBlock(bodyChunk) });
+    blocks.push({ id: uid("b"), type: "lyric", kind, label, repeat, note: "", audio: null, notations: [], lines: parseRawChordLyricBlock(bodyChunk) });
   });
 
   let detectedKey = "G";
@@ -4141,83 +4815,291 @@ function runSmartImport() {
   const newSong = { id: uid("song"), title, artist, key: detectedKey, meter: "4/4", bpm: "115", tags, yt, audioLinks: [], notes: "", blocks };
   state.songs.push(newSong); activeSongId = newSong.id;
   document.getElementById("importRawText").value = ""; document.getElementById("importTitle").value = "";
-  closeImportModal(); saveState(); renderAll(); showToast(`Pjesma "${title}" uvezena!`);
+  syncEditBaseline(); closeImportModal(); saveState("Uvezena pjesma", null, true, { songId: newSong.id, orderDirty: true }); renderAll(); showToast(`Pjesma "${title}" uvezena!`);
 }
 
 function importMarkdownSongs(mdText) {
   const lines = mdText.replace(/\r/g, "").split("\n");
-  let count = 0, cur = null, curLines = [];
-  function flush() {
+  let count = 0;
+  let cur = null;
+  let curBlk = null;
+  let pendingParagraph = [];
+  let verseIdx = 1;
+  let pendingModTransition = null;
+
+  function pushSong() {
+    flushParagraph();
     if (!cur) return;
-    const chunks = curLines.join("\n").trim().split(/\n\s*\n+/);
-    let vi = 1;
-    chunks.forEach(ch => {
-      const ct = ch.trim(); if (!ct) return;
-      const fl = ct.split("\n")[0].trim();
-      if (/^(?:(\d+X)\s+)?(REF|REFREN|FOR|UVOD|INTRO|SOLO|MEĐUIGRA|INSTRUMENTALNO?|MODULACIJA)/i.test(fl) && ct.split("\n").length === 1) {
-        cur.blocks.push({ id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: fl, detail: "" });
-        return;
-      }
-      let label = "STROFA " + vi, kind = "STROFA", repeat = "", body = ct;
-      if (/^(?:(\d+X)\s+)?(REF|REFREN|FOR|UVOD|INTRO|SOLO|PRIJELAZ|MEĐUIGRA|KITICA|STROFA)/i.test(fl) && fl.length < 40) {
-        const m = fl.match(/^(?:(\d+X)\s+)?(.+)$/i);
-        repeat = (m[1] || "").toUpperCase();
-        label = m[2].replace(/[\[\]:]/g, "").trim().toUpperCase();
-        if (/REF/i.test(label)) kind = "REFREN";
-        else if (/UVOD|INTRO/i.test(label)) kind = "UVOD";
-        else if (/FOR/i.test(label)) kind = "FOR";
-        else if (/MEĐU|SOLO/i.test(label)) kind = "MEĐUIGRA";
-        body = ct.split("\n").slice(1).join("\n").trim();
-      } else { vi++; }
-      cur.blocks.push({ id: uid("b"), type: "lyric", kind, label, repeat, note: "", audio: null, lines: parseRawChordLyricBlock(body) });
-    });
     const normKey = (cur.title || "").trim().toLowerCase() + "|" + (cur.artist || "").trim().toLowerCase();
     const exists = state.songs.some(x => ((x.title || "").trim().toLowerCase() + "|" + (x.artist || "").trim().toLowerCase()) === normKey);
-    if (!exists) { state.songs.push(cur); activeSongId = cur.id; count++; }
-    cur = null; curLines = [];
+    if (!exists) {
+      state.songs.push(normalizeSong(cur));
+      activeSongId = cur.id;
+      count++;
+    }
+    cur = null; curBlk = null; pendingParagraph = []; verseIdx = 1; pendingModTransition = null;
   }
+
+  function parseBarLineToBars(lineStr) {
+    const segs = lineStr.split("|").map(x => x.trim());
+    // Handle ||: and :|| split cleanly
+    const rawBars = lineStr.split(/\s*\|\s*(?!:)/);
+    const bars = [];
+    rawBars.forEach(seg => {
+      let s = seg.trim();
+      if (!s) return;
+      const repStart = s.startsWith("||:") || s.startsWith("|:");
+      const repEnd = s.endsWith(":||") || s.endsWith(":|");
+      s = s.replace(/^\|\|?:|:\|\|?$/g, "").trim();
+      let ending = "";
+      s = s.replace(/^\{(1\.|2\.)\}\s*/, (_, e1) => { ending = e1; return ""; });
+      let chordNote = "";
+      s = s.replace(/\{([^}]+)\}/g, (_, n1) => { chordNote = (chordNote ? chordNote + "; " : "") + n1.trim(); return ""; });
+      const chords = [];
+      s.replace(/\[([^\]]+)\]/g, (_, c1) => { chords.push(c1.trim()); return ""; });
+      const chordStr = chords.length ? chords.join(" ") : s.trim();
+      if (chordStr || chordNote || repStart || repEnd) {
+        bars.push({ id: uid("bar"), chord: chordStr, chordNote, repeatStart: repStart, repeatEnd: repEnd, ending, voices: { "Melodija": "" } });
+      }
+    });
+    return bars;
+  }
+
+  function flushParagraph() {
+    if (!cur || !pendingParagraph.length) { pendingParagraph = []; return; }
+    const rawLines = pendingParagraph.map(x => x.trimEnd()).filter(x => x.trim() !== "");
+    pendingParagraph = [];
+    if (!rawLines.length) return;
+
+    const fl = rawLines[0].trim();
+
+    // Standalone modulation transition chord line right before {modulacija: ...}
+    if (rawLines.length === 1 && isChordOnlyLine(fl) && !fl.includes("|")) {
+      let note = "";
+      const chords = [];
+      let work = fl.replace(/\{([^}]+)\}/g, (_, g1) => { note = g1.trim(); return ""; });
+      work.replace(/\[([^\]]+)\]/g, (_, c1) => { chords.push(c1.trim()); return ""; });
+      pendingModTransition = { chords: chords.length ? chords.join(" ") : work.trim(), note };
+      return;
+    }
+
+    // Single-line ref link (e.g. "2X REF" or "1X REF {u modulaciji}")
+    if (rawLines.length === 1 && /^(?:(\d+X)\s+)?(REF|REFREN|FOR|UVOD|INTRO|SOLO|MEĐUIGRA|INSTRUMENTALNO?|SVE ISPOČETKA)/i.test(fl)) {
+      let detail = "";
+      const cleanLabel = fl.replace(/\{([^}]+)\}/g, (_, g1) => { detail = (detail ? detail + "; " : "") + g1.trim(); return ""; }).trim();
+      curBlk = { id: uid("b"), type: "ref_link", kind: "PONOVI DIO", label: cleanLabel, detail, notations: [] };
+      cur.blocks.push(curBlk);
+      return;
+    }
+
+    // Single-line pure note block "{NAPOMENA: ...}"
+    if (rawLines.length === 1 && /^\{[^}]+\}$/.test(fl)) {
+      const inner = fl.slice(1, -1).trim();
+      const colonIdx = inner.indexOf(":");
+      const label = colonIdx > 0 && colonIdx < 24 ? inner.slice(0, colonIdx).trim() : "NAPOMENA";
+      const text = colonIdx > 0 && colonIdx < 24 ? inner.slice(colonIdx + 1).trim() : inner;
+      curBlk = { id: uid("b"), type: "note", kind: "NAPOMENA", label, text, notations: [] };
+      cur.blocks.push(curBlk);
+      return;
+    }
+
+    // Detect block header line
+    let label = "STROFA " + verseIdx, kind = "STROFA", repeat = "";
+    let bodyLines = [...rawLines];
+    if (/^(?:(\d+X)\s+)?(REF|REFREN|FOR|UVOD|INTRO|SOLO|PRIJELAZ|MEĐUIGRA|KITICA|STROFA)\b/i.test(fl) && fl.length < 48) {
+      const m = fl.match(/^(?:(\d+X)\s+)?(.+)$/i);
+      repeat = (m[1] || "").toUpperCase();
+      label = m[2].replace(/[\[\]:]/g, "").trim().toUpperCase();
+      if (/REF/i.test(label)) kind = "REFREN";
+      else if (/UVOD|INTRO/i.test(label)) kind = "UVOD";
+      else if (/FOR/i.test(label)) kind = "FOR";
+      else if (/MEĐU|SOLO/i.test(label)) kind = "MEĐUIGRA";
+      else if (/PRIJELAZ/i.test(label)) kind = "PRIJELAZ";
+      bodyLines.shift();
+    } else {
+      verseIdx++;
+    }
+
+    // Extract optional block-level {audio:...} and {note} right under heading
+    let blkAudio = null;
+    let blkNote = "";
+    while (bodyLines.length) {
+      const t0 = bodyLines[0].trim();
+      const ma = t0.match(/^\{audio:\s*([^|}]+)\|([^}]+)\}$/i);
+      if (ma) { blkAudio = { name: ma[1].trim(), url: ma[2].trim() }; bodyLines.shift(); continue; }
+      if (/^\{[^:}]+(\s+[^:}]+)*\}$/.test(t0) && !/^\{(tonovi|boja|note_|modulacija|key|mjera|bpm|setovi|tags)/i.test(t0)) {
+        blkNote = (blkNote ? blkNote + " " : "") + t0.slice(1, -1).trim();
+        bodyLines.shift(); continue;
+      }
+      break;
+    }
+
+    // Detect instrumental block (UVOD/FOR/MEĐUIGRA where body lines are bar chords + optional {tonovi})
+    const chordBarLines = bodyLines.filter(l => !/^\{tonovi/i.test(l.trim()));
+    const isInst = (kind === "UVOD" || kind === "FOR" || kind === "MEĐUIGRA") &&
+      chordBarLines.length > 0 && chordBarLines.every(l => isChordOnlyLine(l) || l.includes("|"));
+
+    if (isInst) {
+      const bars = parseBarLineToBars(chordBarLines.join(" | "));
+      curBlk = {
+        id: uid("b"), type: "instrumental", kind, label, repeat, note: blkNote, audio: blkAudio,
+        voiceNames: ["Melodija"], bars, notations: []
+      };
+      // Attach any {tonovi ...:} lines in this paragraph
+      bodyLines.filter(l => /^\{tonovi/i.test(l.trim())).forEach(tl => {
+        const tm = tl.trim().match(/^\{tonovi(?:\s+([^:}]+))?:\s*([^}]+)\}$/i);
+        if (!tm) return;
+        const vName = (tm[1] || "Melodija").trim();
+        if (!curBlk.voiceNames.includes(vName)) {
+          if (curBlk.voiceNames.length === 1 && curBlk.voiceNames[0] === "Melodija" && !curBlk.bars.some(b => b.voices && b.voices["Melodija"])) {
+            curBlk.voiceNames[0] = vName;
+          } else {
+            curBlk.voiceNames.push(vName);
+          }
+        }
+        const parts = tm[2].split(/\s*\|\s*(?!:)/).map(x => x.replace(/^\|\|?:|:\|\|?$/g, "").trim());
+        parts.forEach((p, bi) => {
+          if (!curBlk.bars[bi]) curBlk.bars.push({ id: uid("bar"), chord: "", chordNote: "", repeatStart: false, repeatEnd: false, ending: "", voices: {} });
+          curBlk.bars[bi].voices[vName] = p;
+        });
+      });
+      cur.blocks.push(curBlk);
+      return;
+    }
+
+    // Lyric block: handle inline {tonovi:...} lines directly attached to the preceding lyric line!
+    const parsedLines = [];
+    let pendingLyricRaw = [];
+    const flushLyricRaw = () => {
+      if (!pendingLyricRaw.length) return;
+      parseRawChordLyricBlock(pendingLyricRaw.join("\n")).forEach(ln => parsedLines.push(ln));
+      pendingLyricRaw = [];
+    };
+    bodyLines.forEach(bl => {
+      const tm = bl.trim().match(/^\{tonovi:\s*([^}]+)\}$/i);
+      if (tm) {
+        flushLyricRaw();
+        if (parsedLines.length) {
+          const lastLn = parsedLines[parsedLines.length - 1];
+          lastLn.melody = (lastLn.melody ? lastLn.melody + " | " : "") + tm[1].trim();
+        }
+      } else {
+        pendingLyricRaw.push(bl);
+      }
+    });
+    flushLyricRaw();
+
+    curBlk = {
+      id: uid("b"), type: "lyric", kind, label, repeat, note: blkNote, audio: blkAudio,
+      lines: parsedLines, notations: []
+    };
+    cur.blocks.push(curBlk);
+  }
+
   for (const ln of lines) {
     const t = ln.trim();
     if (t.startsWith("# ")) {
       const h = t.slice(2).trim();
       if (/^(PROBA|SVATOVSKI|PRVI|DRUGI|TREĆI|TRECI|HOME)$/i.test(h)) continue;
-      flush();
+      pushSong();
       const lm = h.match(/^\[(.+)\]\((https?:\/\/[^\)]+)\)$/);
-      cur = { id: uid("song"), title: (lm ? lm[1] : h).trim(), artist: "", key: "G", meter: "4/4", bpm: "115", tags: [], yt: lm ? lm[2] : "", audioLinks: [], notes: "", blocks: [] };
+      const rawTitle = (lm ? lm[1] : h).trim();
+      let artist = "", title = rawTitle;
+      const dashIdx = rawTitle.indexOf(" - ");
+      if (dashIdx > 0) { artist = rawTitle.slice(0, dashIdx).trim(); title = rawTitle.slice(dashIdx + 3).trim(); }
+      cur = { id: uid("song"), title, artist, key: "G", meter: "4/4", bpm: "115", tags: [], yt: lm ? lm[2] : "", audioLinks: [], notes: "", blocks: [] };
       continue;
     }
     if (!cur) continue;
+
+    if (!t) {
+      flushParagraph();
+      continue;
+    }
+
+    // Song-level metadata tags (when before first block)
     const ms = t.match(/^\{(?:setovi|tags):\s*([^}]+)\}$/i); if (ms) { cur.tags = ms[1].split(",").map(x => x.trim()).filter(Boolean); continue; }
     const mk = t.match(/^\{key:\s*([^}]+)\}$/i); if (mk) { cur.key = mk[1].trim(); continue; }
     const mm = t.match(/^\{mjera:\s*([^}]+)\}$/i); if (mm) { cur.meter = mm[1].trim(); continue; }
     const mb = t.match(/^\{bpm:\s*([^}]+)\}$/i); if (mb) { cur.bpm = mb[1].trim(); continue; }
+    const mnp = t.match(/^\{napomena:\s*([^}]+)\}$/i); if (mnp && !cur.blocks.length && !pendingParagraph.length) { cur.notes = mnp[1].trim(); continue; }
+    const mau = t.match(/^\{audio:\s*([^|}]+)\|([^}]+)\}$/i);
+    if (mau && !cur.blocks.length && !pendingParagraph.length) {
+      cur.audioLinks.push({ name: mau[1].trim(), url: mau[2].trim() });
+      continue;
+    }
+
+    // Modulation block
+    const mmod = t.match(/^\{modulacija:\s*([^}]+)\}$/i);
+    if (mmod) {
+      flushParagraph();
+      const modLabel = mmod[1].trim();
+      let semis = 1;
+      if (/2\s*tona/i.test(modLabel)) semis = 4;
+      else if (/1[,.]5|ton i pol/i.test(modLabel)) semis = 3;
+      else if (/cijeli ton|1\s*ton/i.test(modLabel)) semis = 2;
+      if (/dolje|niže/i.test(modLabel)) semis = -semis;
+      curBlk = {
+        id: uid("b"), type: "modulation", kind: "MODULACIJA", label: modLabel,
+        transitionChords: pendingModTransition ? pendingModTransition.chords : "",
+        transitionNote: pendingModTransition ? pendingModTransition.note : "prijelaz",
+        semitones: semis, notations: []
+      };
+      pendingModTransition = null;
+      cur.blocks.push(curBlk);
+      continue;
+    }
+
+    // Embedded notation header + ABC body (T4: flushes current paragraph FIRST so it attaches to the right block!)
     const mn = t.match(/^\{note_naslov:\s*([^}]+)\}$/i);
     if (mn) {
-      const parts = mn[1].split("|");
-      const km = (parts[1] || "").match(/key\s*=\s*([A-H][#b]?m?)/i);
-      if (!cur.blocks.length) cur.blocks.push({ id: uid("b"), type: "note", kind: "NAPOMENA", label: "NAPOMENA", text: "", notations: [] });
-      const tb = cur.blocks[cur.blocks.length - 1];
-      if (!Array.isArray(tb.notations)) tb.notations = [];
-      tb.notations.push(makeEmptyNotation(cur, { label: parts[0].trim(), key: km ? km[1] : cur.key }));
-      continue;
-    }
-    const ma = t.match(/^\{note_abc:\s*([^}]+)\}$/i);
-    if (ma && cur.blocks.length) {
-      const tb = cur.blocks[cur.blocks.length - 1];
-      if (Array.isArray(tb.notations) && tb.notations.length) {
-        tb.notations[tb.notations.length - 1].items = RitmoNotation.parseAbcToItems(ma[1].trim());
+      flushParagraph();
+      const parts = mn[1].split("|").map(x => x.trim());
+      let nKey = cur.key, nPos = "after", nAnchor = "";
+      parts.slice(1).forEach(p => {
+        const km = p.match(/^key\s*=\s*([A-H][#b]?m?)$/i); if (km) nKey = km[1];
+        const pm = p.match(/^pos\s*=\s*(before|part|after|line)$/i); if (pm) nPos = pm[1].toLowerCase();
+        const am = p.match(/^anchor\s*=\s*(.+)$/i); if (am) nAnchor = am[1].trim();
+      });
+      if (!curBlk) {
+        curBlk = { id: uid("b"), type: "note", kind: "NAPOMENA", label: "NAPOMENA", text: "", notations: [] };
+        cur.blocks.push(curBlk);
       }
+      if (!Array.isArray(curBlk.notations)) curBlk.notations = [];
+      let lineId = null;
+      if ((nPos === "part" || nPos === "line") && curBlk.type === "lyric" && curBlk.lines.length) {
+        const matchedLn = nAnchor
+          ? curBlk.lines.find(l => l.text.toLowerCase().includes(nAnchor.toLowerCase()))
+          : curBlk.lines[curBlk.lines.length - 1];
+        lineId = (matchedLn || curBlk.lines[curBlk.lines.length - 1]).id;
+      }
+      const newNot = makeEmptyNotation(cur, {
+        label: parts[0] || "NOTNI ZAPIS",
+        key: nKey,
+        position: nPos === "line" ? "after" : nPos,
+        lineId,
+        anchorText: nAnchor
+      });
+      if (nPos === "line" && curBlk.type === "lyric" && lineId) {
+        const tLn = curBlk.lines.find(l => l.id === lineId);
+        if (tLn) tLn.notation = newNot;
+        else curBlk.notations.push(newNot);
+      } else {
+        curBlk.notations.push(newNot);
+      }
+      cur._lastImportedNotation = newNot;
       continue;
     }
-    const mt = t.match(/^\{tonovi:\s*([^}]+)\}$/i);
-    if (mt && cur.blocks.length && cur.blocks[cur.blocks.length - 1].type === "lyric" && cur.blocks[cur.blocks.length - 1].lines.length) {
-      const lastLn = cur.blocks[cur.blocks.length - 1].lines[cur.blocks[cur.blocks.length - 1].lines.length - 1];
-      lastLn.melody = (lastLn.melody ? lastLn.melody + " | " : "") + mt[1].trim();
+
+    const ma = t.match(/^\{note_abc:\s*([^}]+)\}$/i);
+    if (ma && cur._lastImportedNotation) {
+      cur._lastImportedNotation.items = RitmoNotation.parseAbcToItems(ma[1].trim());
       continue;
     }
-    curLines.push(ln);
+
+    pendingParagraph.push(ln);
   }
-  flush();
+  pushSong();
   return count;
 }
 
@@ -4330,12 +5212,14 @@ function songToMarkdown(song, opts) {
       out.push("");
     }
     if (opts.includeNotation) {
-      const allNots = [...(blk.notations || [])];
-      if (blk.type === "lyric") (blk.lines || []).forEach(l => { if (l.notation) allNots.push(l.notation); });
-      allNots.forEach(notObj => {
+      const allNots = (blk.notations || []).map(n => ({ n, isLine: false }));
+      if (blk.type === "lyric") (blk.lines || []).forEach(l => { if (l.notation) allNots.push({ n: l.notation, isLine: true }); });
+      allNots.forEach(({ n: notObj, isLine }) => {
         const abcOut = RitmoNotation.serializeItemsToAbc(notObj.items || [], semis, transposeChordToken, notObj.key || song.key || "C");
         if (abcOut) {
-          out.push(`{note_naslov: ${notObj.label || "NOTNI ZAPIS"} | key=${RitmoNotation.transposeKeyName(notObj.key || song.key || "C", semis)}}`);
+          const posTag = isLine ? "line" : (notObj.position || "after");
+          const ancPart = notObj.anchorText ? ` | anchor=${notObj.anchorText}` : "";
+          out.push(`{note_naslov: ${notObj.label || "NOTNI ZAPIS"} | key=${RitmoNotation.transposeKeyName(notObj.key || song.key || "C", semis)} | pos=${posTag}${ancPart}}`);
           out.push(`{note_abc: ${abcOut}}`);
           if (opts.includeNotes && notObj.note) out.push(`{${notObj.note}}`);
           out.push("");
@@ -4424,7 +5308,8 @@ function importAppendFile(e) {
       if (file.name.toLowerCase().endsWith(".md") || file.name.toLowerCase().endsWith(".txt")) {
         const added = importMarkdownSongs(rawText);
         if (!added) { showToast("Sve pjesme iz datoteke već postoje ili datoteka nema prepoznatih pjesama."); return; }
-        RitmoCollab.saveSharedState(state, { forceOverwrite: false });
+        syncEditBaseline();
+        RitmoCollab.saveSharedState(state, { dirtySongIds: state.songs.slice(-added).map(x => x.id), orderDirty: true });
         renderAll();
         showToast(`Dodano ${added} novih pjesama na kraj liste (postojeći raspored sačuvan).`);
         return;
@@ -4447,19 +5332,22 @@ function importAppendFile(e) {
       // Append ONLY new songs to the END of state.songs — existing order is NEVER disrupted!
       const existingIds = new Set(state.songs.map(s => s.id));
       const existingTitleKeys = new Set(state.songs.map(s => ((s.title || "").trim().toLowerCase() + "|" + (s.artist || "").trim().toLowerCase())));
-      let addedSongs = 0;
+      const newAddedIds = [];
       (normIncoming.songs || []).forEach(sg => {
         const tKey = (sg.title || "").trim().toLowerCase() + "|" + (sg.artist || "").trim().toLowerCase();
         if (!existingIds.has(sg.id) && !existingTitleKeys.has(tKey)) {
           state.songs.push(sg);
+          if (state.deletedSongs && state.deletedSongs[sg.id]) delete state.deletedSongs[sg.id];
           existingIds.add(sg.id);
           existingTitleKeys.add(tKey);
-          addedSongs++;
+          newAddedIds.push(sg.id);
         }
       });
+      const addedSongs = newAddedIds.length;
 
       if (!activeSongId && state.songs.length) activeSongId = state.songs[0].id;
-      RitmoCollab.saveSharedState(state, { forceOverwrite: false });
+      syncEditBaseline();
+      RitmoCollab.saveSharedState(state, { dirtySongIds: newAddedIds, orderDirty: addedSongs > 0, membersDirty: addedMembers > 0 });
       renderAll();
       if (document.getElementById("loginOverlay").classList.contains("open")) openLoginModal();
       showToast(`Dodano ${addedSongs} novih pjesama na kraj liste${addedMembers ? ` i ${addedMembers} profila` : ""} (postojeći raspored sačuvan)!`);
@@ -4481,7 +5369,8 @@ function importReplaceStudioJson(e) {
       pushLibraryUndo("Prije zamjene baze iz JSON-a");
       state = normalizeState(parsed);
       activeSongId = state.songs[0] ? state.songs[0].id : null;
-      RitmoCollab.saveSharedState(state, { forceOverwrite: true });
+      syncEditBaseline();
+      RitmoCollab.saveSharedState(state, { forceOverwrite: true, orderDirty: true, membersDirty: true });
       renderAll();
       if (document.getElementById("loginOverlay").classList.contains("open")) openLoginModal();
       showToast(`Baza zamijenjena (${state.members.length} profila, ${state.songs.length} pjesama).`);
@@ -4495,7 +5384,9 @@ function resetDemoData() {
   const keepMembers = [...(state.members || [])];
   state = normalizeState({ ...JSON.parse(JSON.stringify(INITIAL_SHARED)), members: keepMembers });
   activeSongId = null; transposeOffset = 0;
-  saveState(); renderAll(); showToast("Lokalna baza očišćena.");
+  syncEditBaseline();
+  commitSaveNow(false, "Lokalna baza očišćena.", { forceOverwrite: true, orderDirty: true });
+  renderAll();
 }
 
 document.addEventListener("click", (e) => {
@@ -4512,20 +5403,92 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }
 
+// F2: Touch Swipe Left/Right on Preview Sheet in Proba & Gaža + F3: Pause Auto-Scroll on manual scroll
+let touchSwipeX = 0, touchSwipeY = 0;
+document.addEventListener("touchstart", (e) => {
+  if (autoScrollRunning && e.target.closest(".workspace-scroll")) stopAutoScroll(true);
+  if (viewMode === "edit" || e.touches.length !== 1) return;
+  if (!e.target.closest(".preview-sheet") || e.target.closest(".notation-svg-wrap") || e.target.closest(".inst-preview")) return;
+  touchSwipeX = e.touches[0].clientX;
+  touchSwipeY = e.touches[0].clientY;
+}, { passive: true });
+
+document.addEventListener("touchend", (e) => {
+  if (viewMode === "edit" || !touchSwipeX || !e.changedTouches.length) return;
+  const dx = e.changedTouches[0].clientX - touchSwipeX;
+  const dy = e.changedTouches[0].clientY - touchSwipeY;
+  touchSwipeX = 0; touchSwipeY = 0;
+  if (Math.abs(dx) > 72 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+    navigateSong(dx < 0 ? 1 : -1);
+  }
+}, { passive: true });
+
+document.addEventListener("wheel", (e) => {
+  if (autoScrollRunning && e.target.closest(".workspace-scroll")) stopAutoScroll(true);
+}, { passive: true });
+
 window.addEventListener("DOMContentLoaded", async () => {
   RitmoCollab.init({
     onPresenceChange: () => {
       renderTopbarPresence();
       renderSidebar();
       if (viewMode === "edit") {
-        // Re-render workspace to show/hide segment locks without interrupting active input focus
         const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
         if (tag !== "INPUT" && tag !== "TEXTAREA") renderWorkspace();
       }
     },
-    onRemoteState: (incoming) => {
+    onRemoteDelta: async (delta) => {
+      let changed = false;
+      if (delta.membersObj && delta.membersObj.items) {
+        state.members = RitmoCollab.toArr(delta.membersObj.items);
+        RitmoCollab.setMembers(state.members);
+        changed = true;
+      }
+      if (delta.updatedSongs && delta.updatedSongs.length) {
+        for (const remSong of delta.updatedSongs) {
+          const normRem = normalizeSong(remSong);
+          if (!normRem) continue;
+          const idx = state.songs.findIndex(s => s.id === normRem.id);
+          if (idx >= 0) state.songs[idx] = normalizeSong(RitmoCollab.mergeSingleSong(state.songs[idx], normRem));
+          else state.songs.push(normRem);
+          if (normRem.id === activeSongId) await RitmoCollab.hydrateSongImages(state.songs.find(s => s.id === activeSongId));
+          changed = true;
+        }
+      }
+      if (delta.deletedSongIds && delta.deletedSongIds.length) {
+        const delSet = new Set(delta.deletedSongIds);
+        state.songs = state.songs.filter(s => !delSet.has(s.id));
+        changed = true;
+      }
+      if (delta.orderObj) {
+        if (delta.orderObj.tagOrders) state.tagOrders = delta.orderObj.tagOrders;
+        if (delta.orderObj.deletedSongs) state.deletedSongs = delta.orderObj.deletedSongs;
+        const ord = RitmoCollab.toArr(delta.orderObj.order);
+        if (ord.length) {
+          const byId = new Map(state.songs.map(s => [s.id, s]));
+          const reordered = [];
+          const seen = new Set();
+          ord.forEach(id => { if (byId.has(id) && !seen.has(id)) { reordered.push(byId.get(id)); seen.add(id); } });
+          state.songs.forEach(s => { if (!seen.has(s.id)) reordered.push(s); });
+          state.songs = reordered;
+        }
+        changed = true;
+      }
+      if (!changed) return;
+      if (!state.songs.some(s => s.id === activeSongId)) activeSongId = state.songs[0] ? state.songs[0].id : null;
+      syncEditBaseline();
+      const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
+      renderSidebar();
+      if (tag !== "INPUT" && tag !== "TEXTAREA") renderWorkspace();
+      if (document.getElementById("historyModal").classList.contains("open")) renderHistoryModalBody();
+      showToast("↻ Ažurirane izmjene drugog korisnika.");
+    },
+    onRemoteState: async (incoming) => {
       state = normalizeState(RitmoCollab.mergeSharedStates(state, incoming));
       if (!state.songs.some(s => s.id === activeSongId)) activeSongId = state.songs[0] ? state.songs[0].id : null;
+      const cur = getSong();
+      if (cur) await RitmoCollab.hydrateSongImages(cur);
+      syncEditBaseline();
       const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
       renderSidebar();
       if (tag !== "INPUT" && tag !== "TEXTAREA") renderWorkspace();
@@ -4541,8 +5504,11 @@ window.addEventListener("DOMContentLoaded", async () => {
   await RitmoCollab.tryRestoreSharedFolder();
   state = normalizeState(await RitmoCollab.loadSharedState(INITIAL_SHARED));
   activeSongId = state.songs[0] ? state.songs[0].id : null;
+  const cur = getSong();
+  if (cur) await RitmoCollab.hydrateSongImages(cur);
 
   const existingUser = RitmoCollab.getCurrentUser();
+  syncEditBaseline();
   if (existingUser) {
     prefs = await RitmoCollab.loadUserPrefs(existingUser.id);
     previewLayers = prefs.previewLayers;

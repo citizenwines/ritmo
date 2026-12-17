@@ -1074,3 +1074,141 @@ body {
   padding: 2px 7px; border-radius: 5px;
   background: var(--accent); color: #fff;
 }
+
+
+/* ============================================================================
+   RITMO v6 — SONG ORDER D&D (F2), AUTO-SCROLL & STAGE FULLSCREEN (F3),
+              ANCHOR WORD HIGHLIGHT (F4), PRINT/PDF (F5), SPEED (F6),
+              ACTIONABLE TOAST (F7), SORT & LYRIC SEARCH (F8)
+   ============================================================================ */
+
+/* F8: Sidebar sort row & lyric match badge */
+.sidebar-sort-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.sidebar-sort-select {
+  flex: 1; padding: 4px 7px; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  font-size: 0.78rem; font-weight: 700;
+}
+.lyric-match-pill {
+  font-size: 9.5px; font-weight: 800; padding: 1px 5px; border-radius: 4px;
+  background: var(--tone-bg); color: var(--tone-color); border: 1px solid var(--tone-border);
+}
+
+/* F2: Drag & Drop Song Reordering in Sidebar */
+.song-drag-handle {
+  cursor: grab; color: var(--text-muted); font-size: 0.9rem; line-height: 1;
+  padding: 0 2px; opacity: 0.55; user-select: none; flex-shrink: 0;
+}
+.song-item:hover .song-drag-handle { opacity: 1; }
+.song-item.song-dragging { opacity: 0.4; }
+.song-item.song-drop-above { box-shadow: inset 0 3px 0 var(--accent); }
+.song-item.song-drop-below { box-shadow: inset 0 -3px 0 var(--accent); }
+
+/* F3: Auto-scroll & Stage Fullscreen */
+.autoscroll-btn.running {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.autoscroll-speed {
+  padding: 2px 5px; border-radius: 5px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  font-size: 0.78rem; font-weight: 700;
+}
+
+body.stage-fullscreen .topbar,
+body.stage-fullscreen .left-panel,
+body.stage-fullscreen .right-panel,
+body.stage-fullscreen .song-toolbar {
+  display: none !important;
+}
+body.stage-fullscreen .studio-shell {
+  height: 100vh !important;
+  grid-template-columns: 0px 1fr 0px !important;
+}
+body.stage-fullscreen .workspace-scroll {
+  padding: 12px 16px 88px;
+}
+body.stage-fullscreen .workspace-inner {
+  max-width: 1120px;
+}
+.stage-float-bar {
+  display: none; position: fixed; bottom: 16px; right: 18px; z-index: 350;
+  background: rgba(15, 23, 42, 0.9); color: #fff;
+  padding: 7px 10px; border-radius: 999px;
+  box-shadow: var(--shadow-lg); border: 1px solid rgba(255,255,255,0.18);
+  align-items: center; gap: 6px; backdrop-filter: blur(6px);
+}
+body.stage-fullscreen .stage-float-bar {
+  display: flex;
+}
+.stage-float-bar .btn {
+  background: rgba(255,255,255,0.14); border-color: rgba(255,255,255,0.24); color: #fff;
+}
+.stage-float-bar .btn:hover { background: rgba(255,255,255,0.26); }
+.stage-float-bar .btn.btn-primary { background: var(--accent); border-color: var(--accent); }
+
+/* F4: Visual anchor highlighting on lyric words linked to embedded notation */
+.not-anchor-char {
+  border-bottom: 2px dashed var(--accent);
+  padding-bottom: 1px;
+}
+.not-anchor-badge-inline {
+  display: inline-block; font-size: 0.68em; font-weight: 900;
+  color: var(--accent); vertical-align: super; margin-left: 1px; line-height: 1;
+}
+
+/* F6: Notation playback speed select */
+.not-speed-select {
+  padding: 3px 6px; border-radius: 6px;
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--text);
+  font-size: 0.78rem; font-weight: 800;
+}
+
+/* F7: Actionable Toast with clickable Undo button */
+.toast {
+  display: inline-flex; align-items: center; gap: 10px;
+}
+.toast.has-action {
+  pointer-events: auto;
+}
+.toast-action-btn {
+  border: 1px solid rgba(255,255,255,0.35); background: var(--accent); color: #fff;
+  padding: 3px 10px; border-radius: 5px; font-weight: 800; font-size: 12px; cursor: pointer;
+}
+.toast-action-btn:hover { filter: brightness(1.1); }
+
+/* F5: Clean Print & PDF Stylesheet (@media print) */
+@media print {
+  * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+  html, body {
+    height: auto !important; overflow: visible !important;
+    background: #ffffff !important; color: #111827 !important; font-size: 12pt !important;
+  }
+  .topbar, .left-panel, .right-panel, .song-toolbar,
+  .stage-float-bar, .toast, .modal-backdrop, .login-overlay,
+  .popover, .presence-popover, .btn, button, .bpm-btn {
+    display: none !important;
+  }
+  .studio-shell, .center-panel, .workspace-scroll, .workspace-inner {
+    display: block !important; height: auto !important; overflow: visible !important;
+    padding: 0 !important; margin: 0 !important; max-width: 100% !important; background: #ffffff !important;
+  }
+  .preview-sheet {
+    border: none !important; box-shadow: none !important; padding: 0 !important;
+    background: #ffffff !important; color: #111827 !important;
+  }
+  .pv-block {
+    break-inside: avoid; page-break-inside: avoid;
+    border-left-color: #cbd5e1 !important;
+  }
+  .pv-embedded-notation {
+    break-inside: avoid; page-break-inside: avoid;
+    background: #ffffff !important; border: 1px solid #cbd5e1 !important;
+  }
+  .notation-svg-wrap {
+    border: none !important; padding: 2px 0 !important; overflow: visible !important;
+  }
+  @page { margin: 12mm; size: A4 portrait; }
+}

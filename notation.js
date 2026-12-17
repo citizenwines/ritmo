@@ -319,8 +319,73 @@ const RitmoNotation = (() => {
         const defaultAlts = getKeyDefaultAlterations(keyInfo.acc);
         const measureAltState = new Map();
 
-        ms.items.forEach((it, idx) => {
+        // Precompute diatonic geometry and beam groups (consecutive 8th/16th notes, max 4 per beam)
+        const geo = ms.items.map((it, idx) => {
           const nx = mx + padL + idx * stepX + stepX * 0.42;
+          if (it.kind !== "note") return { it, idx, nx, kind: it.kind };
+          const d = midiToDiatonic(it.midi + semis, keyInfo.acc);
+          const ny = botY - d.relE4 * (lineGap / 2);
+          return { it, idx, nx, ny, d, dur: it.dur || 8, kind: "note" };
+        });
+
+        // Build beam groups of consecutive beamable notes (dur 8 or 16)
+        const beamGroups = [];
+        const noteToGroup = new Map();
+        let curGrp = [];
+        const flushGrp = () => {
+          if (curGrp.length >= 2) {
+            const gId = beamGroups.length;
+            const avgRel = curGrp.reduce((a, g) => a + g.d.relE4, 0) / curGrp.length;
+            const stemUp = avgRel < 4;
+            // Compute beam line endpoints (gentle slope clamped to +-10px)
+            const first = curGrp[0], last = curGrp[curGrp.length - 1];
+            const stemLen = 30;
+            let y1, y2;
+            if (stemUp) {
+              const minY = Math.min(...curGrp.map(g => g.ny)) - stemLen;
+              const rawSlope = (last.ny - first.ny) * 0.35;
+              const slope = Math.max(-10, Math.min(10, rawSlope));
+              const mid = minY + Math.abs(slope) * 0.35;
+              y1 = mid - slope / 2;
+              y2 = mid + slope / 2;
+              // Ensure every note has at least 22px stem
+              curGrp.forEach(g => {
+                const t = (last.nx === first.nx) ? 0 : (g.nx - first.nx) / (last.nx - first.nx);
+                const by = y1 + (y2 - y1) * t;
+                if (g.ny - by < 22) { const diff = 22 - (g.ny - by); y1 -= diff; y2 -= diff; }
+              });
+            } else {
+              const maxY = Math.max(...curGrp.map(g => g.ny)) + stemLen;
+              const rawSlope = (last.ny - first.ny) * 0.35;
+              const slope = Math.max(-10, Math.min(10, rawSlope));
+              const mid = maxY - Math.abs(slope) * 0.35;
+              y1 = mid - slope / 2;
+              y2 = mid + slope / 2;
+              curGrp.forEach(g => {
+                const t = (last.nx === first.nx) ? 0 : (g.nx - first.nx) / (last.nx - first.nx);
+                const by = y1 + (y2 - y1) * t;
+                if (by - g.ny < 22) { const diff = 22 - (by - g.ny); y1 += diff; y2 += diff; }
+              });
+            }
+            const grpObj = { notes: curGrp, stemUp, y1, y2 };
+            beamGroups.push(grpObj);
+            curGrp.forEach(g => noteToGroup.set(g.idx, grpObj));
+          }
+          curGrp = [];
+        };
+
+        geo.forEach(g => {
+          if (g.kind === "note" && (g.dur === 8 || g.dur === 16)) {
+            curGrp.push(g);
+            if (curGrp.length === 4) flushGrp();
+          } else {
+            flushGrp();
+          }
+        });
+        flushGrp();
+
+        geo.forEach((g) => {
+          const { it, idx, nx } = g;
           const isSel = interactive && (it.gIdx === selectedIdx);
           const isPlay = (it.gIdx === playingIdx);
           const ink = isPlay ? "#0ea5e9" : isSel ? "#da3039" : "var(--staff-ink)";
@@ -328,15 +393,12 @@ const RitmoNotation = (() => {
           const clickAttr = interactive ? `onclick="onNotationItemClick(event,'${blkId}',${it.gIdx})" style="cursor:pointer;"` : "";
           svg += `<g ${clickAttr}>`;
 
-          // Selection highlight halo
           if (isSel || isPlay) {
             svg += `<rect x="${nx - 15}" y="${topY - 14}" width="30" height="${4 * lineGap + 30}" rx="6" fill="${isPlay ? 'rgba(14,165,233,0.16)' : 'rgba(218,48,57,0.14)'}" stroke="${isPlay ? '#0ea5e9' : '#da3039'}" stroke-width="1.2" stroke-dasharray="${isPlay ? '' : '3 2'}"/>`;
           } else if (interactive) {
-            // Invisible generous hit target for easy clicking
             svg += `<rect x="${nx - 14}" y="${topY - 12}" width="28" height="${4 * lineGap + 26}" fill="transparent"/>`;
           }
 
-          // Chord above staff
           if (showChords && it.chord) {
             const dispChord = transposeChordFn(it.chord, semis, prefFlat);
             svg += `<text x="${nx - 6}" y="${topY - 21}" font-size="14" font-weight="800" font-family="monospace" fill="var(--accent)">${escXml(dispChord)}</text>`;
@@ -345,10 +407,8 @@ const RitmoNotation = (() => {
           if (it.kind === "rest") {
             const rY = topY + 2 * lineGap;
             if (it.dur === 1) {
-              // Whole rest hangs from 4th line (D5)
               svg += `<rect x="${nx - 6}" y="${topY + lineGap}" width="12" height="5" fill="${ink}"/>`;
             } else if (it.dur === 2) {
-              // Half rest sits on 3rd line (H4)
               svg += `<rect x="${nx - 6}" y="${topY + 2 * lineGap - 5}" width="12" height="5" fill="${ink}"/>`;
             } else if (it.dur === 4) {
               svg += `<text x="${nx - 5}" y="${rY + 10}" font-size="26" font-family="serif" fill="${ink}">𝄽</text>`;
@@ -366,8 +426,8 @@ const RitmoNotation = (() => {
             return;
           }
 
-          const d = midiToDiatonic(it.midi + semis, keyInfo.acc);
-          const ny = botY - d.relE4 * (lineGap / 2);
+          const d = g.d;
+          const ny = g.ny;
 
           // Ledger lines
           if (d.relE4 < 0) {
@@ -382,7 +442,7 @@ const RitmoNotation = (() => {
             }
           }
 
-          // Determine if accidental glyph is required in this measure relative to key signature
+          // Accidental relative to key signature
           const prevAlt = measureAltState.has(d.relE4) ? measureAltState.get(d.relE4) : defaultAlts[d.stepInOct];
           if (d.alt !== prevAlt) {
             const sym = d.alt === 1 ? "♯" : d.alt === -1 ? "♭" : "♮";
@@ -391,28 +451,73 @@ const RitmoNotation = (() => {
           }
 
           // Notehead
-          const filled = (it.dur || 8) >= 4;
+          const filled = g.dur >= 4;
           svg += `<ellipse cx="${nx}" cy="${ny}" rx="5.8" ry="4.2" transform="rotate(-18 ${nx} ${ny})" fill="${filled ? ink : 'var(--staff-bg)'}" stroke="${ink}" stroke-width="1.7"/>`;
           if (it.dotted) {
             const dotY = (d.relE4 % 2 === 0) ? ny - 3 : ny;
             svg += `<circle cx="${nx + 10}" cy="${dotY}" r="2.1" fill="${ink}"/>`;
           }
 
-          // Stem & Flag
-          if ((it.dur || 8) >= 2) {
-            const stemUp = d.relE4 < 4;
-            const sx = stemUp ? nx + 5.2 : nx - 5.2;
-            const sy2 = stemUp ? ny - 30 : ny + 30;
-            svg += `<line x1="${sx}" y1="${ny}" x2="${sx}" y2="${sy2}" stroke="${ink}" stroke-width="1.5"/>`;
-            if ((it.dur || 8) >= 8) {
-              const dir = stemUp ? 1 : -1;
-              svg += `<path d="M ${sx} ${sy2} Q ${sx + 9} ${sy2 + 6 * dir} ${sx + 6} ${sy2 + 17 * dir}" fill="none" stroke="${ink}" stroke-width="1.8"/>`;
-              if ((it.dur || 8) >= 16) {
-                svg += `<path d="M ${sx} ${sy2 + 6 * dir} Q ${sx + 9} ${sy2 + 12 * dir} ${sx + 6} ${sy2 + 23 * dir}" fill="none" stroke="${ink}" stroke-width="1.8"/>`;
+          // Stem & Flag (or beamed stem)
+          if (g.dur >= 2) {
+            const bGrp = noteToGroup.get(idx);
+            if (bGrp) {
+              const stemUp = bGrp.stemUp;
+              const sx = stemUp ? nx + 5.2 : nx - 5.2;
+              const firstN = bGrp.notes[0], lastN = bGrp.notes[bGrp.notes.length - 1];
+              const fSx = stemUp ? firstN.nx + 5.2 : firstN.nx - 5.2;
+              const lSx = stemUp ? lastN.nx + 5.2 : lastN.nx - 5.2;
+              const t = (lSx === fSx) ? 0 : (sx - fSx) / (lSx - fSx);
+              const sy2 = bGrp.y1 + (bGrp.y2 - bGrp.y1) * t;
+              svg += `<line x1="${sx}" y1="${ny}" x2="${sx}" y2="${sy2}" stroke="${ink}" stroke-width="1.5"/>`;
+            } else {
+              const stemUp = d.relE4 < 4;
+              const sx = stemUp ? nx + 5.2 : nx - 5.2;
+              const sy2 = stemUp ? ny - 30 : ny + 30;
+              svg += `<line x1="${sx}" y1="${ny}" x2="${sx}" y2="${sy2}" stroke="${ink}" stroke-width="1.5"/>`;
+              if (g.dur >= 8) {
+                const dir = stemUp ? 1 : -1;
+                svg += `<path d="M ${sx} ${sy2} Q ${sx + 9} ${sy2 + 6 * dir} ${sx + 6} ${sy2 + 17 * dir}" fill="none" stroke="${ink}" stroke-width="1.8"/>`;
+                if (g.dur >= 16) {
+                  svg += `<path d="M ${sx} ${sy2 + 6 * dir} Q ${sx + 9} ${sy2 + 12 * dir} ${sx + 6} ${sy2 + 23 * dir}" fill="none" stroke="${ink}" stroke-width="1.8"/>`;
+                }
               }
             }
           }
           svg += `</g>`;
+        });
+
+        // Draw crisp SVG beams for every beam group in this measure
+        beamGroups.forEach(bGrp => {
+          const { notes, stemUp, y1, y2 } = bGrp;
+          const firstN = notes[0], lastN = notes[notes.length - 1];
+          const x1 = stemUp ? firstN.nx + 5.2 : firstN.nx - 5.2;
+          const x2 = stemUp ? lastN.nx + 5.2 : lastN.nx - 5.2;
+          const beamH = 4.2;
+          const dir = stemUp ? 1 : -1;
+          // Primary 8th-note beam across entire group
+          svg += `<polygon points="${x1},${y1} ${x2},${y2} ${x2},${y2 + beamH * dir} ${x1},${y1 + beamH * dir}" fill="var(--staff-ink)"/>`;
+          // Secondary 16th-note beam segments
+          const yAt = (x) => (x2 === x1) ? y1 : y1 + (y2 - y1) * ((x - x1) / (x2 - x1));
+          const off = 6.2 * dir;
+          for (let k = 0; k < notes.length; k++) {
+            if (notes[k].dur !== 16) continue;
+            const curX = stemUp ? notes[k].nx + 5.2 : notes[k].nx - 5.2;
+            const hasNext16 = (k + 1 < notes.length && notes[k + 1].dur === 16);
+            const hasPrev16 = (k > 0 && notes[k - 1].dur === 16);
+            if (hasNext16) {
+              const nxtX = stemUp ? notes[k + 1].nx + 5.2 : notes[k + 1].nx - 5.2;
+              const py1 = yAt(curX) + off, py2 = yAt(nxtX) + off;
+              svg += `<polygon points="${curX},${py1} ${nxtX},${py2} ${nxtX},${py2 + 3.4 * dir} ${curX},${py1 + 3.4 * dir}" fill="var(--staff-ink)"/>`;
+            } else if (!hasPrev16) {
+              // Short stub beam for isolated 16th inside mixed 8th+16th group
+              const stubW = Math.min(10, Math.abs(x2 - x1) * 0.35);
+              const sx1 = (k === 0) ? curX : curX - stubW;
+              const sx2 = (k === 0) ? curX + stubW : curX;
+              const py1 = yAt(sx1) + off, py2 = yAt(sx2) + off;
+              svg += `<polygon points="${sx1},${py1} ${sx2},${py2} ${sx2},${py2 + 3.4 * dir} ${sx1},${py1 + 3.4 * dir}" fill="var(--staff-ink)"/>`;
+            }
+          }
         });
 
         // Empty-staff hint

@@ -54,9 +54,20 @@
           <button class="btn btn-primary btn-sm" style="flex:1;" onclick="createNewSong()">+ Nova pjesma</button>
           <button class="btn btn-sm" id="sidebarSelectBtn" onclick="toggleSidebarSelectMode()" title="Označi više pjesama za brisanje">☑</button>
           <button class="btn btn-sm" id="sidebarUndoBtn" onclick="undoLibraryAction()" disabled title="Vrati obrisanu pjesmu (Undo)">↶</button>
+          <button class="btn btn-sm" id="sidebarRedoBtn" onclick="redoLibraryAction()" disabled title="Ponovi brisanje (Redo)">↷</button>
         </div>
         <div id="sidebarBatchBar" class="readonly-hide"></div>
-        <input class="search-input" placeholder="Traži pjesmu, izvođača, tag…" oninput="onSearchInput(this.value)">
+        <input class="search-input" placeholder="Traži naslov, izvođača, stihove, tag…" oninput="onSearchInput(this.value)">
+        <div class="sidebar-sort-row">
+          <span style="font-size:0.74rem;font-weight:700;color:var(--text-muted);">Poredak:</span>
+          <select id="sidebarSortSelect" class="sidebar-sort-select" onchange="setSongSortMode(this.value)" title="Način sortiranja popisa (Ručno omogućuje Drag &amp; Drop preslagivanje)">
+            <option value="manual">Ručno (Drag &amp; Drop)</option>
+            <option value="alpha">A–Ž (Naslov)</option>
+            <option value="artist">Izvođač (A–Ž)</option>
+            <option value="updated">Zadnje mijenjano</option>
+            <option value="key">Po tonalitetu</option>
+          </select>
+        </div>
         <div>
           <div style="font-size:0.75rem;font-weight:800;text-transform:uppercase;color:var(--text-muted);margin-bottom:5px;">Tagovi / Setovi</div>
           <div class="tag-filter-bar" id="tagFilterBar"></div>
@@ -269,6 +280,9 @@
   <!-- HIDDEN JSON BACKUP INPUT -->
   <input type="file" id="hiddenJsonFileInput" accept=".json,.md,.txt" style="display:none;" onchange="importAppendFile(event)">
   <input type="file" id="hiddenReplaceJsonInput" accept=".json" style="display:none;" onchange="importReplaceStudioJson(event)">
+
+  <!-- STAGE FULLSCREEN FLOATING CONTROLS (PROBA & GAŽA) -->
+  <div class="stage-float-bar" id="stageFloatBar"></div>
 
   <div class="toast" id="toast"></div>
 

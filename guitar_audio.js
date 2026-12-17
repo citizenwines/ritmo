@@ -1,6 +1,6 @@
 
 /* ============================================================================
-   RITMO v3 — 100% OFFLINE ACOUSTIC GUITAR SYNTH (In-Tune Karplus-Strong) & METRONOME
+   RITMO v6 — 100% OFFLINE ACOUSTIC GUITAR SYNTH (In-Tune Karplus-Strong) & METRONOME
    ============================================================================ */
 
 const RitmoAudio = (() => {
@@ -121,21 +121,48 @@ const RitmoAudio = (() => {
     stepTimers = [];
   }
 
-  function playSequence(items, tempo = 115, transposeSemis = 0, onHighlightIndex = null) {
+  function expandPlaybackRepeats(items) {
+    // Expand |: ... :| sections so playback plays repeated sections twice (preserving original idx!)
+    const expanded = [];
+    let i = 0;
+    let repeatStartIdx = 0;
+    const repeatedOnce = new Set();
+    while (i < items.length) {
+      const it = items[i];
+      if (it.kind === "bar") {
+        if (it.barType === "|:") {
+          repeatStartIdx = i + 1;
+        } else if (it.barType === ":|" && !repeatedOnce.has(i)) {
+          repeatedOnce.add(i);
+          i = repeatStartIdx;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      expanded.push({ item: it, origIdx: i });
+      i++;
+    }
+    return expanded;
+  }
+
+  function playSequence(items, tempo = 115, transposeSemis = 0, onHighlightIndex = null, speedMult = 1) {
     stopSequence();
     const c = ensureCtx();
-    const secPerQuarter = 60 / Math.max(40, Math.min(240, Number(tempo) || 115));
+    const mult = Math.max(0.25, Math.min(2, Number(speedMult) || 1));
+    const effTempo = Math.max(25, Math.min(300, (Number(tempo) || 115) * mult));
+    const secPerQuarter = 60 / effTempo;
     let offset = 0.05;
     const baseTime = c.currentTime;
 
-    items.forEach((it, idx) => {
-      if (it.kind === "bar") return;
+    const seq = expandPlaybackRepeats(items || []);
+    seq.forEach(({ item: it, origIdx }) => {
       const durSec = secPerQuarter * (4 / (it.dur || 8)) * (it.dotted ? 1.5 : 1);
       if (it.kind === "note") {
-        playGuitarMidi(it.midi + transposeSemis, baseTime + offset, Math.max(0.2, durSec * 1.18), 0.46);
+        playGuitarMidi(it.midi + transposeSemis, baseTime + offset, Math.max(0.18, durSec * 1.18), 0.46);
       }
       if (onHighlightIndex) {
-        const tm = setTimeout(() => onHighlightIndex(idx), Math.round(offset * 1000));
+        const tm = setTimeout(() => onHighlightIndex(origIdx), Math.round(offset * 1000));
         stepTimers.push(tm);
       }
       offset += durSec;

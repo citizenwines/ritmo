@@ -1,7 +1,7 @@
 {
   "name": "RITMO",
   "short_name": "RITMO",
-  "description": "RITMO — Uređivač pjesama, akorda i notnih zapisa.",
+  "description": "RITMO — Uređivač pjesama, akorda, setova i notnih zapisa.",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#da3039",
