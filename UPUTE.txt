@@ -1,0 +1,11 @@
+RITMO v5 — ČISTA VERZIJA (BEZ UGRAĐENIH PODATAKA)
+=================================================
+
+Novosti u v5:
+- Notni zapis uklonjen kao zaseban blok, ali je sada dostupan unutar SVAKOG bloka (prije teksta, na određeni dio teksta ili nakon teksta) te unutar opcije "Tonovi / melodija ispod cijelog stiha".
+- Dvosmjerna sinkronizacija u blokovima UVOD, FOR i MEĐUIGRA: klik na "U notni zapis" ocrtava tonove taktova, a svaka promjena note na crtovlju automatski mijenja tekst takta (i obrnuto).
+- Poravnata polja u uređivanju stiha, uređeni kontrole stihova bez suvišnih gumba.
+- Modulacija podržava pola tona, cijeli ton, ton i pol i dva tona (gore i dolje).
+- Lijevi popis pjesama: "×" za brisanje s obaveznom potvrdom, Undo povratak i označavanje više pjesama za brisanje.
+- Opcije -> Spremanje i .md: Backup (.json) i Učitaj (dodaje nove pjesme na kraj liste bez narušavanja rasporeda).
+- Proba i Gaža: Undo/Redo za sve promjene prikaza i 5 vrsta proreda (Zbijeno, Kompaktno, Normalno, Prozračno, Široko).
