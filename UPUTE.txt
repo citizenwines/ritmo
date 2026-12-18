@@ -1,70 +1,82 @@
-RITMO v8 — PRIRUČNIK I UPUTE ZA KORIŠTENJE
-==========================================
+RITMO v9 — PRIRUČNIK I UPUTE ZA KORIŠTENJE (macOS & Windows)
+============================================================
 
-NOVOSTI U VERZIJI v8:
-- Glasnoća zvuka gitare (notni zapisi) i glasnoća metronoma u Opcije -> Izgled i zvuk (0%–100%, s gumbima Test i spremanjem na profil).
-- Povećan osnovni prikaz sučelja (gornja traka, alatna traka, lijevi i desni izbornik): prijašnjih 120% sada je novi osnovni prikaz od 100%, uz mogućnost dodatnog povećanja do 120%.
-- Tipkovnički prečaci za sve funkcije iz gornje trake, alatne trake iznad pjesme, lijevog i desnog izbornika + Tab / Shift+Tab prelazak s jednog bloka na drugi u uređivanju (sigurni za hrvatsku tipkovnicu bez sukoba s AltGr).
-- Ugrađene potpune upute unutar aplikacije (gumb "❓ Upute" na vrhu ili tipka F1).
+NOVOSTI U VERZIJI v9:
+- Pune kratice za macOS (⌘ Command, ⌥ Option, ⇧ Shift, ⌫ Delete — uz opciju ⌃ Control izvan tekstualnih polja) te zadržane Windows kratice (Ctrl, Alt, Shift, Del). Tooltipovi gumba automatski prikazuju oznake tvog operativnog sustava.
+- Strelice ↑ / ↓ (te PageUp / PageDown / Home / End) rade kao alternativa scrollanju u svim prikazima (Uređivanje, Proba, Gaža i Puni ekran).
+- Ujednačen stil i veličina teksta (10,5 pt): sve napomene i dodatne upute u svim blokovima (Strofa, Refren, For, Ponovi dio, Modulacija, Napomena, Notni zapis) imaju isti kurzivni stil kao napomena u strofi na 10,5 pt, naslovi blokova povećani su na 10,5 pt, a svi tekstovi unutar bloka Modulacija postavljeni su na 10,5 pt.
+- Kalibrirana glasnoća zvuka (zadano 70% za oboje, uz meki limiter protiv distorzije):
+  * Metronom: prijašnjih 100% sada je 50% (2× veća rezerva glasnoće), zadano 70%.
+  * Gitara u notnim zapisima: prijašnjih 100% sada je 25% (4× veća rezerva glasnoće), zadano 70%.
+
+----------------------------------------------------------------------
+NAPOMENA ZA macOS KORISNIKE
+----------------------------------------------------------------------
+- Tipka ⌥ (Option) na Macu odgovara tipki Alt na Windowsu.
+- Dok tipkaš u bilo kojem polju za tekst, ⌥ ostaje potpuno slobodan za hrvatsku tipkovnicu (@ [ ] { } | \).
+- Izvan tekstualnih polja na Macu umjesto ⌥ možeš koristiti i ⌃ (Control).
+- Za otvaranje Uputa na Mac laptopu najbrže je ⌘+/ (ili Fn+F1).
 
 ----------------------------------------------------------------------
 1. GORNJA NASLOVNA TRAKA (TOPBAR)
 ----------------------------------------------------------------------
-- ☰ (Alt+L): Prikazuje ili sakriva lijevi izbornik s popisom pjesama i tagovima.
-- ✎ Uređivanje (Alt+1): Puni uređivač teksta, akorda, blokova, boja i nota.
-- 🎧 Proba (Alt+2): Prikaz za čitanje sa svim slojevima (akordi, tonovi, boje, napomene, note, audio).
-- 🎤 Gaža (Alt+3): Čisti prikaz za nastup (samo tekst, akordi, boje i napomene; Wake Lock aktivan).
-- ✓ Autosave / 💾 Spremi (Ctrl+S): Status spremanja ili ručno spremanje odmah.
-- Online avatari (Alt+U): Pregled trenutno prijavljenih članova i gdje tko radi.
-- 🕒 Povijest (Alt+H): Povijest promjena po segmentima (mogućnost povrata samo jednog segmenta) i spremljene verzije (Snapshotovi).
-- ❓ Upute (F1): Ugrađeni priručnik i popis svih prečaca.
-- ⚙ Opcije (Alt+O): Izgled, veličina, glasnoća zvuka, spremanje, backup/uvoz/izvoz i sinkronizacija.
-- Profil korisnika (Alt+P): Prijava ili promjena aktivnog profila člana.
+- ☰ Lijevi izbornik            | Mac: ⌥+L             | Win: Alt+L
+- ✎ Uređivanje                 | Mac: ⌥+1             | Win: Alt+1
+- 🎧 Proba                     | Mac: ⌥+2             | Win: Alt+2
+- 🎤 Gaža                      | Mac: ⌥+3             | Win: Alt+3
+- 💾 Spremi odmah              | Mac: ⌘+S             | Win: Ctrl+S
+- Online avatari               | Mac: ⌥+U             | Win: Alt+U
+- 🕒 Povijest i verzije        | Mac: ⌥+H             | Win: Alt+H
+- ❓ Upute                     | Mac: ⌘+/ ili Fn+F1   | Win: F1
+- ⚙ Opcije                     | Mac: ⌥+O             | Win: Alt+O
+- Profil korisnika             | Mac: ⌥+P             | Win: Alt+P
 
 ----------------------------------------------------------------------
 2. ALATNA TRAKA IZNAD PJESME
 ----------------------------------------------------------------------
 Uređivanje:
-- ↶ Undo / ↷ Redo (Ctrl+Z / Ctrl+Shift+Z): Poništava/ponavlja do 80 izmjena na pjesmi.
-- Transpozicija −½ / +½ / Reset (Alt+- / Alt+= / Alt+0): Pomak tonaliteta po polutonovima (EU zapis H/B).
-- 📋 Zalijepi cijeli tekst (Alt+V): Brzo dijeljenje zalijepljenog teksta u blokove.
-- ⎘ Dupliciraj (Alt+D) / ✕ Obriši (Alt+Del): Kopiranje ili brisanje aktivne pjesme.
+- ↶ Undo / ↷ Redo              | Mac: ⌘+Z / ⌘+⇧+Z     | Win: Ctrl+Z / Ctrl+Shift+Z
+- Transpozicija −½ / +½ / 0    | Mac: ⌥+- / ⌥+= / ⌥+0 | Win: Alt+- / Alt+= / Alt+0
+- 📋 Zalijepi cijeli tekst     | Mac: ⌥+V             | Win: Alt+V
+- ⎘ Dupliciraj / ✕ Obriši      | Mac: ⌥+D / ⌥+⌫       | Win: Alt+D / Alt+Del
 
 Proba i Gaža:
-- ◀ 1/N ▶ (Alt+← / Alt+→ ili swipe): Prethodna / sljedeća pjesma u aktivnom setu.
-- BPM Metronom (Alt+M): Zvučni i vizualni metronom prema BPM-u i mjeri pjesme.
-- ⏬ Auto-scroll (Alt+Space) + Brzina 1–5: 5 sporih brzina prilagođenih pjesmama ~3 min.
-- ⛶ Puni ekran (Alt+F, Esc izlaz): Prikaz pjesme preko cijelog ekrana s plutajućim kontrolama.
-- 🖨 PDF (Alt+I): Čisti ispis / spremanje pjesme u A4 PDF.
-- Tekst (Alt+[ / Alt+]), Akordi, Prored: Neovisne postavke čitljivosti spremljene na tvoj profil.
-- Slojevi prikaza: Uključivanje/skrivanje Akorda, Tonova, Boja teksta, Napomena, Nota i Audija.
+- ◀ Prethodna / ▶ Sljedeća     | Mac: ⌥+← / ⌥+→       | Win: Alt+← / Alt+→
+- BPM Metronom                 | Mac: ⌥+M             | Win: Alt+M
+- ⏬ Auto-scroll (1–5)         | Mac: ⌥+Space         | Win: Alt+Space
+- ⛶ Puni ekran (Esc izlaz)     | Mac: ⌥+F             | Win: Alt+F
+- 🖨 Ispis / A4 PDF            | Mac: ⌥+I             | Win: Alt+I
+- Tekst A− / A+                | Mac: ⌥+[ / ⌥+]       | Win: Alt+[ / Alt+]
+- Slojevi prikaza: Akordi, Tonovi, Boje teksta, Napomene, Note, Audio.
 
 ----------------------------------------------------------------------
 3. LIJEVI I DESNI IZBORNIK
 ----------------------------------------------------------------------
 Lijevi izbornik:
-- + Nova pjesma (Alt+N), ☑ Višestruki odabir (Alt+X), ↶/↷ Undo/Redo brisanja (Alt+Shift+Z / Y).
-- Tražilica (Alt+K ili /): Pretražuje naslov, izvođača, tag, tonalitet i stihove unutar pjesme.
-- Poredak: Ručno (Drag & Drop po svakom setu zasebno), A–Ž, Izvođač, Zadnje mijenjano, Po tonalitetu.
-- Tagovi / Setovi: Brzo filtriranje popisa po setovima; kretanje Alt+↑ / Alt+↓.
+- + Nova pjesma                | Mac: ⌥+N             | Win: Alt+N
+- ☑ Višestruki odabir          | Mac: ⌥+X             | Win: Alt+X
+- ↶ / ↷ Undo / Redo brisanja   | Mac: ⌥+⇧+Z / ⌥+⇧+Y   | Win: Alt+Shift+Z / Y
+- Tražilica (i po stihovima)   | Mac: ⌘+K ili /       | Win: Ctrl+K ili /
+- Prethodna / Sljedeća pjesma  | Mac: ⌥+↑ / ⌥+↓       | Win: Alt+↑ / Alt+↓
+- Poredak: Ručno (Drag & Drop po svakom setu), A–Ž, Izvođač, Zadnje mijenjano, Po tonalitetu.
 
 Desni izbornik (Uređivanje):
-- 🏷 Brze oznake (Alt+Q): Klikni ili povuci (Drag & Drop) izravno na bilo koji akord u strofi/refrenu.
-- 🖍 Pozadinska boja teksta (Alt+B): Označi dio teksta mišem i oboji ga odabranom bojom.
-- 🧱 Blokovi strukture (Alt+Shift+1 do 9): 1 Strofa, 2 Refren, 3 Uvod, 4 For, 5 Ponovi dio, 6 Modulacija, 7 Prijelaz, 8 Međuigra, 9 Napomena.
+- 🏷 Brze oznake (fokus unosa) | Mac: ⌥+Q             | Win: Alt+Q
+- 🖍 Oboji označeni tekst      | Mac: ⌥+B             | Win: Alt+B
+- 🧱 Dodaj blok (1–9)          | Mac: ⌥+⇧+1 … ⌥+⇧+9   | Win: Alt+Shift+1 … 9
+  (1 Strofa, 2 Refren, 3 Uvod, 4 For, 5 Ponovi dio, 6 Modulacija, 7 Prijelaz, 8 Međuigra, 9 Napomena)
 
 ----------------------------------------------------------------------
-4. BLOKOVI UNUTAR PJESME
+4. POMICANJE (SCROLL) I BLOKOVI UNUTAR PJESME
 ----------------------------------------------------------------------
-- Prelazak s bloka na blok u uređivanju: Tab (sljedeći blok) / Shift+Tab (prethodni blok).
-- Strofa / Refren / Prijelaz: Klik na slovo dodaje akord i brzu oznaku; desno od stiha stoje "🎼 + Notni zapis" i "♪ + Tekst nota".
-- Uvod / For / Međuigra: Taktovi s ponavljanjima ||: i :||, prima/sekunda završecima, dionicama i automatskim umetanjem " | " pritiskom razmaknice nakon akorda; dvosmjerna sinkronizacija Melodija <-> Notni zapis.
-- Ponovi dio / Modulacija / Napomena: Strukturirane upute, prijelazi i napomene.
-- Brisanje na ✕ traži dvostruki klik (✕ -> ✓?) radi sigurnosti; dodavanje radi na jedan klik.
+- Scroll u svim prikazima: ↑ / ↓ (i Fn+↑/↓ na Macu ili PgUp/PgDn na Windowsu).
+- Prelazak s bloka na blok u Uređivanju: Tab (sljedeći) / Shift+Tab (prethodni).
+- Svi naslovi blokova, napomene i dodatne upute te svi tekstovi u bloku Modulacija ujednačeni su na 10,5 pt.
+- Brisanje stavki na ✕ traži dvostruki klik (✕ -> ✓?) radi sigurnosti; dodavanje radi na jedan klik.
 
 ----------------------------------------------------------------------
-5. OPCIJE (⚙ OPCIJE / Alt+O)
+5. OPCIJE (⚙ OPCIJE — Mac: ⌥+O / Win: Alt+O)
 ----------------------------------------------------------------------
-- 🎨 Izgled i zvuk (Moj profil): Svijetli/Tamni način, 5+ paleta boja, Veličina sučelja (80%–120%), Glasnoća gitare (0%–100% + Test), Glasnoća metronoma (0%–100% + Test).
+- 🎨 Izgled i zvuk: Tema, Paleta boja, Veličina sučelja (80%–120%), Glasnoća gitare (zadano 70%, 4× pojačani raspon + Test), Glasnoća metronoma (zadano 70%, 2× pojačani raspon + Test).
 - 💾 Spremanje i .md: Autosave, Spremi sada, Snapshot verzije (do 30), Backup .json, Učitaj (dodaj na kraj), Zamijeni sve iz .json, Očisti bazu, Uvezi/Izvezi .md.
-- 👥 Zajednički rad: Upravljanje profilima, Google Drive mapa (Chrome/Edge) i Firebase Live Sinkronizacija za cijeli bend u realnom vremenu.
+- 👥 Zajednički rad: Profili članova, Google Drive mapa (Chrome/Edge) i Firebase Live Sinkronizacija.

@@ -1699,3 +1699,85 @@ html {
   font-weight: 800;
   white-space: nowrap;
 }
+
+
+/* ============================================================================
+   RITMO v9 — UNIFIED 10.5pt BLOCK TITLES, BLOCK NOTES & MODULATION BLOCK TEXTS
+   ============================================================================ */
+
+/* Block titles (Proba, Gaža & Uređivanje) at 10.5pt */
+.pv-block-title {
+  font-size: 10.5pt;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--accent);
+  margin-bottom: 5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pv-repeat-badge {
+  font-size: 10.5pt;
+  padding: 2px 8px;
+  line-height: 1.2;
+}
+.block-label-input {
+  font-size: 10.5pt;
+}
+
+/* Unified style for ALL notes & additional instructions across ALL blocks
+   (exact italic muted style of STROFA note, raised to 10.5pt) */
+.pv-block-note {
+  font-family: var(--font-sans);
+  font-size: 10.5pt;
+  font-weight: 400;
+  font-style: italic;
+  color: var(--text-muted);
+  line-height: 1.4;
+  margin-bottom: 5px;
+}
+.pv-block-note-inline {
+  font-family: var(--font-sans);
+  font-size: 10.5pt;
+  font-weight: 400;
+  font-style: italic;
+  color: var(--text-muted);
+  margin-left: 8px;
+}
+.block-note-input,
+.ref-link-box input,
+.ref-link-box span,
+.note-block-textarea {
+  font-family: var(--font-sans);
+  font-size: 10.5pt !important;
+  font-style: italic;
+  color: var(--text-muted);
+}
+.block-note-input:focus,
+.ref-link-box input:focus,
+.note-block-textarea:focus {
+  color: var(--text);
+}
+
+/* Modulation block: ALL texts strictly 10.5pt (both Preview and Edit) */
+.mod-box,
+.mod-box span,
+.mod-box label,
+.mod-box input,
+.mod-box .rdrop-btn,
+.mod-box .mod-interval-badge,
+.mod-box .cp-chord-note,
+.mod-box .pv-block-note-inline {
+  font-size: 10.5pt !important;
+}
+.mod-box .mod-chords-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5pt !important;
+  font-weight: 900;
+  color: var(--accent);
+  background: var(--surface);
+  padding: 2px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--accent-border);
+}

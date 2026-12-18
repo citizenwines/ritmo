@@ -29,8 +29,9 @@ const RitmoCollab = (() => {
     palette: "ritmo",
     customColor: "#da3039",
     uiScale: 100,
-    guitarVolume: 85,
-    metronomeVolume: 85,
+    guitarVolume: 70,
+    metronomeVolume: 70,
+    audioCalV9: true,
     sidebarHidden: false,
     autosave: true,
     pvLyricSize: 16.5,
@@ -293,12 +294,19 @@ const RitmoCollab = (() => {
 
   /* --- USER PREFERENCES --- */
   function mergePrefs(def, src) {
-    return {
+    const out = {
       ...def,
       ...src,
       previewLayers: { ...def.previewLayers, ...(src.previewLayers || {}) },
       quickNotes: Array.isArray(src.quickNotes) ? src.quickNotes : [...def.quickNotes]
     };
+    // One-time v9 volume recalibration (sets new calibrated default 70% safely)
+    if (!src || !src.audioCalV9) {
+      out.guitarVolume = 70;
+      out.metronomeVolume = 70;
+      out.audioCalV9 = true;
+    }
+    return out;
   }
 
   async function loadUserPrefs(userId) {

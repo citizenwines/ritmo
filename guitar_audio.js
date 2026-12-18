@@ -5,10 +5,11 @@
 
 const RitmoAudio = (() => {
   let ctx = null;
+  let masterOut = null;
   let activeSources = [];
   let stepTimers = [];
-  let guitarVolume = 0.85;
-  let metronomeVolume = 0.85;
+  let guitarVolume = 0.70;
+  let metronomeVolume = 0.70;
 
   function setGuitarVolume(v) {
     guitarVolume = Math.max(0, Math.min(1, Number(v)));
@@ -21,7 +22,17 @@ const RitmoAudio = (() => {
 
   function ensureCtx() {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (!ctx) ctx = new AC();
+    if (!ctx) {
+      ctx = new AC();
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -3;
+      comp.knee.value = 8;
+      comp.ratio.value = 12;
+      comp.attack.value = 0.002;
+      comp.release.value = 0.08;
+      comp.connect(ctx.destination);
+      masterOut = comp;
+    }
     if (ctx.state === "suspended") ctx.resume();
     return ctx;
   }
@@ -83,7 +94,8 @@ const RitmoAudio = (() => {
   }
 
   function playGuitarMidi(midi, startTime = null, durationSec = 0.72, gainVal = 0.45) {
-    const effGain = gainVal * guitarVolume;
+    // v9 calibration: old 100% loudness equals new 25% (4x headroom, default 70%)
+    const effGain = gainVal * 4.0 * guitarVolume;
     if (effGain <= 0.001) return;
     const c = ensureCtx();
     const t0 = startTime === null ? c.currentTime + 0.01 : startTime;
@@ -118,7 +130,7 @@ const RitmoAudio = (() => {
     airRes.connect(bodyRes);
     bodyRes.connect(lp);
     lp.connect(g);
-    g.connect(c.destination);
+    g.connect(masterOut || c.destination);
 
     src.start(t0);
     activeSources.push(src);
@@ -197,7 +209,8 @@ const RitmoAudio = (() => {
   let metroCallback = null;
 
   function scheduleClick(time, isAccent) {
-    const peak = (isAccent ? 0.42 : 0.25) * metronomeVolume;
+    // v9 calibration: old 100% loudness equals new 50% (2x headroom, default 70%)
+    const peak = (isAccent ? 0.84 : 0.50) * metronomeVolume;
     if (peak <= 0.001) return;
     const c = ensureCtx();
     const osc = c.createOscillator();
@@ -211,7 +224,7 @@ const RitmoAudio = (() => {
     g.gain.linearRampToValueAtTime(peak, time + 0.003);
     g.gain.exponentialRampToValueAtTime(0.001, time + 0.048);
     osc.connect(g);
-    g.connect(c.destination);
+    g.connect(masterOut || c.destination);
     osc.start(time);
     osc.stop(time + 0.055);
   }
