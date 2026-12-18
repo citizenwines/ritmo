@@ -37,7 +37,7 @@ const RitmoCollab = (() => {
     pvBlockGap: 18,
     pvSpacingPreset: "normal",
     pvCompact: false,
-    autoScrollSpeed: 3,
+    autoScrollSpeed: 2,
     notationSpeed: 1,
     songSortMode: "manual",
     previewLayers: { chords: true, melody: true, highlights: true, notes: true, notation: true, audio: true },
@@ -938,7 +938,7 @@ const RitmoCollab = (() => {
         body: JSON.stringify(payload)
       }).catch(() => {});
     }
-    if (callbacks.onPresenceChange) callbacks.onPresenceChange(getActivePresenceList());
+    if (callbacks.onPresenceChange) callbacks.onPresenceChange(getActivePresenceList(), true);
   }
 
   function clearMyPresence() {

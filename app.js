@@ -12,6 +12,16 @@ const NOTE_TO_SEMI = {
 };
 const FLAT_KEYS = new Set(["F","B","Eb","Ab","Db","Gb","Dm","Gm","Cm","Fm","Bm","Ebm"]);
 const HIGHLIGHT_PRESETS = ["#fef08a","#bbf7d0","#bae6fd","#fbcfe8","#fed7aa","#e9d5ff"];
+const METER_PRESETS = ["2/4", "3/4", "4/4", "5/8", "7/8", "6/8", "9/8", "12/8"];
+const AUTOSCROLL_SPEEDS = { 1: 3.5, 2: 6.0, 3: 9.0, 4: 13.0, 5: 18.5 };
+const AUTOSCROLL_LABELS = {
+  1: "Brzina 1 (najsporije)",
+  2: "Brzina 2 (sporo)",
+  3: "Brzina 3 (srednje)",
+  4: "Brzina 4 (umjereno)",
+  5: "Brzina 5 (brže)"
+};
+let exportScopeVal = "all";
 const PV_SPACING_PRESETS = {
   ultra:   { label: "Zbijeno",   lineGap: 1,  blockGap: 8,  lineHeight: 1.08, chordMult: 0.92 },
   compact: { label: "Kompaktno", lineGap: 3,  blockGap: 12, lineHeight: 1.16, chordMult: 1.00 },
@@ -106,6 +116,270 @@ let metroBeatDisplay = "";
 
 // Reference pointer to active user's previewLayers (stays synced with prefs.previewLayers!)
 let previewLayers = prefs.previewLayers;
+
+
+/* ============================================================================
+   RITMO v7 — IN-APP DIALOGS (0 BROWSER POPUPS), STATIC DROPDOWNS & 2-CLICK DEL
+   ============================================================================ */
+let ritmoDialogResolve = null;
+
+function closeRitmoDialog(result = null) {
+  const modal = document.getElementById("ritmoDialogModal");
+  if (modal) modal.classList.remove("open");
+  const fn = ritmoDialogResolve;
+  ritmoDialogResolve = null;
+  if (typeof fn === "function") fn(result);
+}
+
+function openRitmoDialog({ title = "RITMO", message = "", fields = [], confirmText = "Potvrdi", cancelText = "Odustani", showCancel = true, danger = false }) {
+  return new Promise(resolve => {
+    if (ritmoDialogResolve) closeRitmoDialog(null);
+    ritmoDialogResolve = resolve;
+    const modal = document.getElementById("ritmoDialogModal");
+    const tEl = document.getElementById("ritmoDialogTitle");
+    const bEl = document.getElementById("ritmoDialogBody");
+    const fEl = document.getElementById("ritmoDialogFoot");
+    tEl.textContent = title;
+
+    let bodyHtml = "";
+    if (message) bodyHtml += `<div class="ritmo-dialog-msg">${esc(message)}</div>`;
+    fields.forEach((fld, i) => {
+      const inpType = fld.type || "text";
+      bodyHtml += `
+        <div class="field">
+          ${fld.label ? `<label for="rdlg_f_${i}">${esc(fld.label)}</label>` : ""}
+          <input id="rdlg_f_${i}" type="${esc(inpType)}" value="${esc(fld.value != null ? fld.value : '')}"
+                 placeholder="${esc(fld.placeholder || '')}"
+                 ${fld.mono ? 'style="font-family:var(--font-mono);font-weight:700;"' : ''}>
+        </div>
+      `;
+    });
+    bEl.innerHTML = bodyHtml;
+
+    fEl.innerHTML = `
+      ${showCancel ? `<button type="button" class="btn" onclick="closeRitmoDialog(null)">${esc(cancelText)}</button>` : ""}
+      <button type="button" id="rdlgConfirmBtn" class="btn ${danger ? 'btn-danger' : 'btn-primary'}">${esc(confirmText)}</button>
+    `;
+
+    const submit = () => {
+      if (!fields.length) {
+        closeRitmoDialog(true);
+      } else if (fields.length === 1) {
+        const el = document.getElementById("rdlg_f_0");
+        closeRitmoDialog(el ? el.value : "");
+      } else {
+        const res = {};
+        fields.forEach((fld, i) => {
+          const el = document.getElementById("rdlg_f_" + i);
+          res[fld.key || ("f" + i)] = el ? el.value : "";
+        });
+        closeRitmoDialog(res);
+      }
+    };
+
+    document.getElementById("rdlgConfirmBtn").onclick = submit;
+    fields.forEach((_, i) => {
+      const el = document.getElementById("rdlg_f_" + i);
+      if (el) {
+        el.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+          else if (ev.key === "Escape") { ev.preventDefault(); closeRitmoDialog(null); }
+        });
+      }
+    });
+
+    modal.classList.add("open");
+    setTimeout(() => {
+      const firstInp = document.getElementById("rdlg_f_0");
+      if (firstInp) { firstInp.focus(); firstInp.select(); }
+      else {
+        const ok = document.getElementById("rdlgConfirmBtn");
+        if (ok) ok.focus();
+      }
+    }, 25);
+  });
+}
+
+function ritmoAlert(title, message) {
+  return openRitmoDialog({ title, message, confirmText: "U redu", showCancel: false });
+}
+function ritmoConfirm(title, message, opts = {}) {
+  return openRitmoDialog({
+    title, message,
+    confirmText: opts.confirmText || "Potvrdi",
+    cancelText: opts.cancelText || "Odustani",
+    danger: !!opts.danger
+  }).then(v => v === true);
+}
+function ritmoPrompt(title, opts = {}) {
+  return openRitmoDialog({
+    title,
+    message: opts.message || "",
+    fields: [{ label: opts.label || "", value: opts.defaultValue != null ? opts.defaultValue : "", placeholder: opts.placeholder || "", type: opts.type || "text", mono: !!opts.mono }],
+    confirmText: opts.confirmText || "Spremi"
+  });
+}
+function ritmoMultiPrompt(title, fields, opts = {}) {
+  return openRitmoDialog({
+    title,
+    message: opts.message || "",
+    fields,
+    confirmText: opts.confirmText || "Spremi"
+  });
+}
+
+/* --- UNIFIED STATIC DROPDOWN SYSTEM (never jumps upward like native <select>) --- */
+const rdropRegistry = new Map();
+let activeRdropId = null;
+let activeRdropTrigger = null;
+
+function renderRitmoDropdown(cfg) {
+  // cfg: { id, value, options: [{value, label, disabled}], onSelect(val), size:'full'|'sm'|'xs'|'', accent, title, width, minWidth, customPlaceholder, customType, customTransform(raw), headerLabel, multiValues }
+  rdropRegistry.set(cfg.id, cfg);
+  const curOpt = (cfg.options || []).find(o => String(o.value) === String(cfg.value));
+  const dispLabel = cfg.displayLabel != null ? cfg.displayLabel : (curOpt ? curOpt.label : (cfg.value || cfg.placeholder || "Odaberi…"));
+  const cls = [
+    "rdrop-btn",
+    cfg.size === "full" ? "rdrop-full" : cfg.size === "sm" ? "rdrop-sm" : cfg.size === "xs" ? "rdrop-xs" : "",
+    cfg.accent ? "rdrop-accent" : "",
+    activeRdropId === cfg.id ? "open" : ""
+  ].filter(Boolean).join(" ");
+  const st = cfg.style || (cfg.width ? `width:${cfg.width};` : "");
+  return `<button type="button" class="${cls}" data-rdrop-id="${esc(cfg.id)}" style="${st}"
+                  title="${esc(cfg.title || '')}"
+                  onclick="event.stopPropagation();openRitmoDropdown(event,'${escJsArg(cfg.id)}')">
+    <span class="rdrop-btn-label">${esc(dispLabel)}</span>
+    <span class="rdrop-caret">▾</span>
+  </button>`;
+}
+
+function closeRitmoDropdown() {
+  const menu = document.getElementById("ritmoDropdownMenu");
+  if (menu) { menu.classList.remove("open"); menu.innerHTML = ""; }
+  if (activeRdropTrigger) { activeRdropTrigger.classList.remove("open"); activeRdropTrigger = null; }
+  activeRdropId = null;
+}
+
+function openRitmoDropdown(e, dropId, customTriggerEl = null) {
+  if (e) e.stopPropagation();
+  const cfg = rdropRegistry.get(dropId);
+  if (!cfg) return;
+  const trigger = customTriggerEl || (e && e.currentTarget);
+  if (!trigger) return;
+
+  if (activeRdropId === dropId) {
+    closeRitmoDropdown();
+    return;
+  }
+  closeRitmoDropdown();
+
+  const menu = document.getElementById("ritmoDropdownMenu");
+  if (!menu) return;
+  activeRdropId = dropId;
+  activeRdropTrigger = trigger;
+  trigger.classList.add("open");
+
+  const multiSet = Array.isArray(cfg.multiValues) ? new Set(cfg.multiValues.map(String)) : null;
+  let html = "";
+  if (cfg.headerLabel) {
+    html += `<div class="rdrop-section-hdr">${esc(cfg.headerLabel)}</div>`;
+  }
+  (cfg.options || []).forEach((opt, idx) => {
+    const isAct = multiSet ? multiSet.has(String(opt.value)) : (String(opt.value) === String(cfg.value));
+    html += `<button type="button" class="rdrop-item ${isAct ? 'active' : ''} ${opt.disabled ? 'disabled' : ''}"
+                     onclick="event.stopPropagation();selectRitmoDropdownOpt('${escJsArg(dropId)}',${idx})">
+      <span>${esc(opt.label)}</span>
+      ${isAct ? `<span class="rdrop-check">✓</span>` : ""}
+    </button>`;
+  });
+
+  if (cfg.customPlaceholder) {
+    html += `
+      <div class="rdrop-custom-row" onclick="event.stopPropagation()">
+        <input id="rdropCustomInput" class="rdrop-custom-input" type="${esc(cfg.customType || 'text')}"
+               placeholder="${esc(cfg.customPlaceholder)}"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();submitRitmoDropdownCustom('${escJsArg(dropId)}');}else if(event.key==='Escape'){closeRitmoDropdown();}">
+        <button type="button" class="btn btn-xs btn-primary" onclick="submitRitmoDropdownCustom('${escJsArg(dropId)}')">✓</button>
+      </div>
+    `;
+  }
+
+  menu.innerHTML = html;
+  menu.classList.add("open");
+
+  // Position STATICALLY right at the bottom edge of the trigger frame (never shifts upward by selected item!)
+  const rect = trigger.getBoundingClientRect();
+  const minW = Math.max(rect.width, cfg.minWidth || 126);
+  menu.style.minWidth = minW + "px";
+
+  const spaceBelow = window.innerHeight - rect.bottom - 10;
+  const spaceAbove = rect.top - 10;
+  if (spaceBelow >= 130 || spaceBelow >= spaceAbove) {
+    menu.style.top = (rect.bottom + 3) + "px";
+    menu.style.bottom = "auto";
+    menu.style.maxHeight = Math.min(280, Math.max(120, spaceBelow)) + "px";
+  } else {
+    menu.style.top = "auto";
+    menu.style.bottom = (window.innerHeight - rect.top + 3) + "px";
+    menu.style.maxHeight = Math.min(280, Math.max(120, spaceAbove)) + "px";
+  }
+  const menuW = Math.min(320, Math.max(minW, menu.offsetWidth || minW));
+  const leftPos = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.left));
+  menu.style.left = leftPos + "px";
+  menu.scrollTop = 0; // Always start cleanly from the top of the list!
+}
+
+function selectRitmoDropdownOpt(dropId, idx) {
+  const cfg = rdropRegistry.get(dropId);
+  if (!cfg || !cfg.options || !cfg.options[idx]) return;
+  const opt = cfg.options[idx];
+  if (opt.disabled) return;
+  const keepOpen = !!cfg.keepOpenOnSelect;
+  if (!keepOpen) closeRitmoDropdown();
+  if (typeof cfg.onSelect === "function") cfg.onSelect(opt.value);
+}
+
+function submitRitmoDropdownCustom(dropId) {
+  const cfg = rdropRegistry.get(dropId);
+  const inp = document.getElementById("rdropCustomInput");
+  if (!cfg || !inp) return;
+  const raw = inp.value.trim();
+  if (!raw) { inp.focus(); return; }
+  const val = typeof cfg.customTransform === "function" ? cfg.customTransform(raw) : raw;
+  if (!val) { showToast("Neispravan unos."); inp.focus(); return; }
+  closeRitmoDropdown();
+  if (typeof cfg.onSelect === "function") cfg.onSelect(val);
+}
+
+/* --- 2-CLICK INLINE SAFE DELETE (zero popups, protects against accidental 'x' clicks) --- */
+const armedDeleteMap = new Map();
+function armInlineDelete(e, key, actionFn) {
+  if (e) e.stopPropagation();
+  const btn = e && e.currentTarget;
+  const existing = armedDeleteMap.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+    armedDeleteMap.delete(key);
+    actionFn();
+    return;
+  }
+  if (btn) {
+    const origHtml = btn.innerHTML;
+    btn.classList.add("btn-del-armed");
+    btn.innerHTML = "✓?";
+    btn.title = "Klikni još jednom za potvrdu brisanja";
+    const timer = setTimeout(() => {
+      armedDeleteMap.delete(key);
+      if (btn && btn.isConnected) {
+        btn.classList.remove("btn-del-armed");
+        btn.innerHTML = origHtml;
+      }
+    }, 2600);
+    armedDeleteMap.set(key, { timer, btn, origHtml });
+  } else {
+    actionFn();
+  }
+}
 
 function uid(prefix = "id") {
   return prefix + "_" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3);
@@ -213,6 +487,7 @@ function normalizeSong(song) {
   const migratedBlocks = [];
   toArr(song.blocks).forEach(blk => {
     if (!blk || typeof blk !== "object") return;
+    if (blk.type === "note" && (blk.text || "").trim() === "#" && !toArr(blk.notations).length) return;
     blk.id = blk.id || uid("b");
     if (blk.type === "notation") {
       const items = toArr(blk.items).length ? toArr(blk.items) : RitmoNotation.parseAbcToItems(blk.abc || "");
@@ -662,11 +937,11 @@ function releaseBlockLock() {
   renderWorkspace();
 }
 
-function forceTakeoverBlock(blkId) {
+async function forceTakeoverBlock(blkId) {
   const s = getSong(); if (!s) return;
   const locker = RitmoCollab.getBlockLocker(s.id, blkId);
   const who = locker ? locker.name : "drugi član";
-  if (!confirm(`Preuzeti uređivanje ovog segmenta od ${who}? Koristite samo ako je ${who} zaboravio zatvoriti uređivanje.`)) return;
+  if (!(await ritmoConfirm("Preuzimanje segmenta", `Preuzeti uređivanje ovog segmenta od ${who}? Koristite samo ako je ${who} zaboravio zatvoriti uređivanje.`, { confirmText: "Preuzmi" }))) return;
   activeEditBlockId = blkId;
   captureBlockBefore(blkId);
   syncMyPresence();
@@ -800,8 +1075,8 @@ async function connectFirebaseFromLogin() {
   showToast(cnt ? `Učitano ${cnt} profila i ${state.songs.length} pjesama iz baze!` : "Baza je povezana (trenutno prazna — učitajte privatni .json ili dodajte profile).");
 }
 
-function promptAddMemberProfile() {
-  const name = prompt("Unesite ime novog profila:");
+async function promptAddMemberProfile() {
+  const name = await ritmoPrompt("Novi profil", { label: "Ime novog profila", placeholder: "npr. Marko", confirmText: "Dodaj profil" });
   if (!name || !name.trim()) return;
   const obj = RitmoCollab.createMemberObj(name);
   if (state.members.some(m => m.id === obj.id)) {
@@ -816,10 +1091,10 @@ function promptAddMemberProfile() {
   showToast(`Dodan profil "${obj.name}".`);
 }
 
-function removeMemberProfile(memberId) {
+async function removeMemberProfile(memberId) {
   const m = RitmoCollab.getMember(memberId);
   if (!m) return;
-  if (!confirm(`Ukloniti profil "${m.name}"?`)) return;
+  if (!(await ritmoConfirm("Ukloni profil", `Ukloniti profil "${m.name}"?`, { confirmText: "Ukloni", danger: true }))) return;
   state.members = state.members.filter(x => x.id !== memberId);
   RitmoCollab.setMembers(state.members);
   if (RitmoCollab.getCurrentUser()?.id === memberId) {
@@ -1101,8 +1376,8 @@ function switchHistoryTab(tab) { historyActiveTab = tab; renderHistoryModalBody(
 async function promptSaveManualSnapshot() {
   const user = RitmoCollab.getCurrentUser();
   if (!user) { openLoginModal(); return; }
-  const label = prompt("Naziv verzije (npr. 'Prije probe'):", "Verzija " + formatDateTime(Date.now()));
-  if (!label) return;
+  const label = await ritmoPrompt("Spremi trenutnu verziju (Snapshot)", { label: "Naziv verzije", defaultValue: "Verzija " + formatDateTime(Date.now()), placeholder: "npr. Prije probe", confirmText: "Spremi verziju" });
+  if (!label || !label.trim()) return;
   const snap = {
     id: uid("snap"),
     ts: Date.now(),
@@ -1133,16 +1408,26 @@ function renderHistoryModalBody() {
 
     let html = `
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        <select style="padding:5px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);"
-                onchange="historySongFilter=this.value;renderHistoryModalBody()">
-          <option value="current" ${historySongFilter === "current" ? "selected" : ""}>Samo trenutna pjesma (${esc(curSong ? curSong.title : "")})</option>
-          <option value="all" ${historySongFilter === "all" ? "selected" : ""}>Sve pjesme</option>
-        </select>
-        <select style="padding:5px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);"
-                onchange="historyUserFilter=this.value;renderHistoryModalBody()">
-          <option value="__ALL__" ${historyUserFilter === "__ALL__" ? "selected" : ""}>Svi profili</option>
-          ${RitmoCollab.getMembers().map(m => `<option value="${m.id}" ${historyUserFilter === m.id ? "selected" : ""}>${esc(m.name)}</option>`).join("")}
-        </select>
+        ${renderRitmoDropdown({
+          id: "hist_song_filter",
+          value: historySongFilter,
+          size: "sm",
+          options: [
+            { value: "current", label: `Samo trenutna pjesma (${curSong ? curSong.title : ""})` },
+            { value: "all", label: "Sve pjesme" }
+          ],
+          onSelect: (v) => { historySongFilter = v; renderHistoryModalBody(); }
+        })}
+        ${renderRitmoDropdown({
+          id: "hist_user_filter",
+          value: historyUserFilter,
+          size: "sm",
+          options: [
+            { value: "__ALL__", label: "Svi profili" },
+            ...RitmoCollab.getMembers().map(m => ({ value: m.id, label: m.name }))
+          ],
+          onSelect: (v) => { historyUserFilter = v; renderHistoryModalBody(); }
+        })}
       </div>
       <div class="helper-tip">
         Gumb <b>↩ Poništi samo ovu izmjenu</b> vraća isključivo taj pojedini segment na stanje prije promjene — svi ostali dijelovi pjesme (npr. tuđe dobre note u forspilu) ostaju netaknuti!
@@ -1200,14 +1485,14 @@ function renderHistoryModalBody() {
   }
 }
 
-function revertSingleHistoryItem(histId) {
+async function revertSingleHistoryItem(histId) {
   const h = (state.history || []).find(x => x.id === histId);
   if (!h || !h.beforeBlock) return;
   const song = state.songs.find(s => s.id === h.songId);
   if (!song) { showToast("Pjesma više ne postoji."); return; }
   const locker = RitmoCollab.getBlockLocker(song.id, h.blockId);
   if (locker) { showToast(`🔒 ${locker.name} trenutno uređuje taj segment — pričekajte trenutak.`); return; }
-  if (!confirm(`Vratiti samo segment "${h.blockLabel}" u pjesmi "${song.title}" na stanje prije izmjene korisnika ${h.userName}? Ostali segmenti ostaju nepromijenjeni.`)) return;
+  if (!(await ritmoConfirm("Vrati segment", `Vratiti samo segment "${h.blockLabel}" u pjesmi "${song.title}" na stanje prije izmjene korisnika ${h.userName}? Ostali segmenti ostaju nepromijenjeni.`, { confirmText: "Vrati segment" }))) return;
 
   const idx = song.blocks.findIndex(b => b.id === h.blockId);
   const restored = JSON.parse(JSON.stringify(h.beforeBlock));
@@ -1237,7 +1522,7 @@ function revertSingleHistoryItem(histId) {
 async function restoreSnapshot(snapId) {
   const sn = await RitmoCollab.fetchSnapshotFull(snapId);
   if (!sn || !Array.isArray(sn.songs)) { showToast("Verzija nije pronađena."); return; }
-  if (!confirm(`Vratiti sve pjesme na verziju "${sn.label}" (${formatDateTime(sn.ts)})? Trenutno stanje bit će automatski spremljeno kao sigurnosna verzija.`)) return;
+  if (!(await ritmoConfirm("Vrati spremljenu verziju", `Vratiti sve pjesme na verziju "${sn.label}" (${formatDateTime(sn.ts)})? Trenutno stanje bit će automatski spremljeno kao sigurnosna verzija.`, { confirmText: "Vrati verziju" }))) return;
 
   const u = RitmoCollab.getCurrentUser();
   const autoSnap = {
@@ -1334,7 +1619,7 @@ function formatPitchEU(semi, preferFlat) {
 
 function transposeChordToken(chordStr, semis, preferFlat) {
   if (!chordStr) return "";
-  if (/^n\.?c\.?$/i.test(chordStr.trim())) return chordStr.trim();
+  if (/^(?:n\.?c\.?|\|\|:|:\|\||\|+)$/i.test(chordStr.trim())) return chordStr.trim();
   if (chordStr.includes(" ")) {
     return chordStr.split(/\s+/).map(tok => transposeChordToken(tok, semis, preferFlat)).join(" ");
   }
@@ -1468,8 +1753,8 @@ function toggleAutoScroll() {
     if (!autoScrollRunning) return;
     const dt = Math.min(0.1, (ts - autoScrollLastTs) / 1000);
     autoScrollLastTs = ts;
-    const spd = Math.max(1, Math.min(10, Number(prefs.autoScrollSpeed) || 3));
-    const pxPerSec = 5 + (spd - 1) * 5.8; // 5 px/s (slow) to ~57 px/s
+    const spd = Math.max(1, Math.min(5, Number(prefs.autoScrollSpeed) || 2));
+    const pxPerSec = AUTOSCROLL_SPEEDS[spd] || 6.0;
     autoScrollFrac += pxPerSec * dt;
     if (autoScrollFrac >= 1) {
       const whole = Math.floor(autoScrollFrac);
@@ -1487,7 +1772,7 @@ function toggleAutoScroll() {
 }
 
 function setAutoScrollSpeed(val) {
-  prefs.autoScrollSpeed = Math.max(1, Math.min(10, Number(val) || 3));
+  prefs.autoScrollSpeed = Math.max(1, Math.min(5, Number(val) || 2));
   savePrefs();
   renderSongToolbar();
   renderStageFloatBar();
@@ -1508,11 +1793,21 @@ function renderStageFloatBar() {
   const s = getSong();
   const bpmNum = parseInt((s && s.bpm) || 110, 10) || 110;
   const metroOn = RitmoAudio.isMetronomeRunning();
+  const scrollSpd = Math.max(1, Math.min(5, Number(prefs.autoScrollSpeed) || 2));
   bar.innerHTML = `
     <button class="btn btn-xs" onclick="navigateSong(-1)" ${nav.total <= 1 ? "disabled" : ""} title="Prethodna pjesma">◀</button>
     <span style="font-size:0.78rem;font-weight:800;min-width:34px;text-align:center;">${nav.idx >= 0 ? (nav.idx + 1) : 0}/${nav.total}</span>
     <button class="btn btn-xs" onclick="navigateSong(1)" ${nav.total <= 1 ? "disabled" : ""} title="Sljedeća pjesma">▶</button>
     <button class="btn btn-xs ${autoScrollRunning ? 'btn-primary' : ''}" onclick="toggleAutoScroll()" title="Auto-scroll">${autoScrollRunning ? "⏸ Scroll" : "⏬ Scroll"}</button>
+    ${renderRitmoDropdown({
+      id: "float_scroll_spd",
+      value: String(scrollSpd),
+      displayLabel: "Brz. " + scrollSpd,
+      size: "xs",
+      title: "Brzina auto-scrolla (1–5)",
+      options: [1,2,3,4,5].map(v => ({ value: String(v), label: AUTOSCROLL_LABELS[v] })),
+      onSelect: (v) => setAutoScrollSpeed(v)
+    })}
     <button class="btn btn-xs ${metroOn ? 'btn-primary' : ''}" onclick="toggleSongMetronome()" title="Metronom">${bpmNum} BPM</button>
     <button class="btn btn-xs btn-primary" onclick="toggleStageFullscreen(false)" title="Izađi iz punog ekrana (Esc)">✕ Izađi</button>
   `;
@@ -1796,11 +2091,11 @@ function selectAllFilteredSongs() {
   renderSidebar();
 }
 
-function deleteSongFromSidebar(e, songId) {
+async function deleteSongFromSidebar(e, songId) {
   e.stopPropagation();
   const s = state.songs.find(x => x.id === songId);
   if (!s) return;
-  if (!confirm(`Želite li obrisati pjesmu "${s.title || 'NOVA PJESMA'}"?`)) return;
+  if (!(await ritmoConfirm("Obriši pjesmu", `Želite li obrisati pjesmu "${s.title || 'NOVA PJESMA'}"?`, { confirmText: "Obriši", danger: true }))) return;
   pushLibraryUndo(`Obrisana pjesma: ${s.title}`);
   state.songs = state.songs.filter(x => x.id !== songId);
   if (!state.deletedSongs) state.deletedSongs = {};
@@ -1815,10 +2110,10 @@ function deleteSongFromSidebar(e, songId) {
   showToast(`Pjesma "${s.title}" obrisana.`, { label: "↶ Poništi", onClick: undoLibraryAction });
 }
 
-function deleteSelectedSongs() {
+async function deleteSelectedSongs() {
   if (!selectedSongIds.size) return;
   const count = selectedSongIds.size;
-  if (!confirm(`Želite li trajno ukloniti ${count} označenih pjesama s popisa?`)) return;
+  if (!(await ritmoConfirm("Obriši označene pjesme", `Želite li trajno ukloniti ${count} označenih pjesama s popisa?`, { confirmText: "Obriši (" + count + ")", danger: true }))) return;
   pushLibraryUndo(`Obrisano ${count} pjesama`);
   const delIds = [...selectedSongIds];
   if (!state.deletedSongs) state.deletedSongs = {};
@@ -1901,8 +2196,24 @@ function renderSidebar() {
   if (redoBtn) redoBtn.disabled = libraryRedoStack.length === 0;
   const selBtn = document.getElementById("sidebarSelectBtn");
   if (selBtn) selBtn.classList.toggle("btn-primary", sidebarSelectMode);
-  const sortSel = document.getElementById("sidebarSortSelect");
-  if (sortSel) sortSel.value = prefs.songSortMode || "manual";
+  const sortMount = document.getElementById("sidebarSortDropMount");
+  if (sortMount) {
+    sortMount.innerHTML = renderRitmoDropdown({
+      id: "sidebar_sort",
+      value: prefs.songSortMode || "manual",
+      size: "xs",
+      style: "width:100%;",
+      title: "Način sortiranja popisa (Ručno omogućuje Drag & Drop preslagivanje)",
+      options: [
+        { value: "manual", label: "Ručno (Drag & Drop)" },
+        { value: "alpha", label: "A–Ž (Naslov)" },
+        { value: "artist", label: "Izvođač (A–Ž)" },
+        { value: "updated", label: "Zadnje mijenjano" },
+        { value: "key", label: "Po tonalitetu" }
+      ],
+      onSelect: (v) => setSongSortMode(v)
+    });
+  }
 
   const tags = getAllTags();
   const tagBar = document.getElementById("tagFilterBar");
@@ -1962,27 +2273,19 @@ function renderSidebar() {
 }
 
 function renderRightPalette() {
-  const song = getSong();
-  const effKey = getEffectiveKey(song);
-  const chords = getDiatonicChordsForKey(effKey);
-
-  document.getElementById("paletteKeyLabel").textContent = "Tonalitet: " + effKey;
-  document.getElementById("chordPaletteGrid").innerHTML = chords.map(ch => `
-    <div class="palette-chord" draggable="true"
-         ondragstart="onPaletteChordDragStart(event, '${escJsArg(ch)}')"
-         onclick="quickTipChord('${escJsArg(ch)}')"
-         title="Povuci na bilo koje slovo u stihu">
-      ${esc(ch)}
-    </div>
-  `).join("");
-
-  // Quick notes — CLEAN TEXT (no curly braces!) + delete × + custom creator
-  document.getElementById("paletteNotePills").innerHTML = (prefs.quickNotes || []).map((n, idx) => `
-    <span class="quick-note-chip ${activeQuickNote === n ? 'active' : ''}" onclick="toggleQuickNote('${escJsArg(n)}')">
-      <span>${esc(n)}</span>
-      <button class="qn-del" onclick="deleteQuickNote(event, ${idx})" title="Ukloni oznaku">×</button>
-    </span>
-  `).join("");
+  // Quick notes — CLEAN TEXT + draggable onto any chord in verse/chorus + click to pre-select!
+  const qnEl = document.getElementById("paletteNotePills");
+  if (qnEl) {
+    qnEl.innerHTML = (prefs.quickNotes || []).map((n, idx) => `
+      <span class="quick-note-chip ${activeQuickNote === n ? 'active' : ''}" draggable="true"
+            ondragstart="onQuickNoteDragStart(event, '${escJsArg(n)}')"
+            onclick="toggleQuickNote('${escJsArg(n)}')"
+            title="Klikni za odabir ili povuci izravno na akord u strofi/refrenu">
+        <span>${esc(n)}</span>
+        <button class="qn-del" onclick="deleteQuickNote(event, ${idx})" title="Ukloni oznaku">×</button>
+      </span>
+    `).join("");
+  }
 
   // Text background highlight marker colors (any color!)
   document.getElementById("markerPaletteRow").innerHTML = HIGHLIGHT_PRESETS.map(col => `
@@ -2059,7 +2362,7 @@ function renderSongToolbar() {
     </button>`;
   const curSpKey = (prefs.pvSpacingPreset && PV_SPACING_PRESETS[prefs.pvSpacingPreset]) ? prefs.pvSpacingPreset : "normal";
   const nav = getActiveSongNavInfo();
-  const scrollSpd = Number(prefs.autoScrollSpeed) || 3;
+  const scrollSpd = Math.max(1, Math.min(5, Number(prefs.autoScrollSpeed) || 2));
 
   tb.innerHTML = `
     <div class="toolbar-group">
@@ -2083,9 +2386,15 @@ function renderSongToolbar() {
 
     <div class="toolbar-group">
       <button class="btn btn-xs autoscroll-btn ${autoScrollRunning ? 'running' : ''}" onclick="toggleAutoScroll()" title="Lagano automatsko pomicanje pjesme (Auto-scroll)">${autoScrollRunning ? "⏸ Stop scroll" : "⏬ Auto-scroll"}</button>
-      <select class="autoscroll-speed" onchange="setAutoScrollSpeed(this.value)" title="Brzina auto-scrolla (1 = najsporije, 10 = najbrže)">
-        ${[1,2,3,4,5,6,7,8,9,10].map(v => `<option value="${v}" ${scrollSpd === v ? "selected" : ""}>Brzina ${v}</option>`).join("")}
-      </select>
+      ${renderRitmoDropdown({
+        id: "tb_scroll_spd",
+        value: String(scrollSpd),
+        displayLabel: "Brzina " + scrollSpd,
+        size: "xs",
+        title: "Brzina auto-scrolla (1 = najsporije, 5 = brže — prilagođeno pjesmama ~3 min)",
+        options: [1,2,3,4,5].map(v => ({ value: String(v), label: AUTOSCROLL_LABELS[v] })),
+        onSelect: (v) => setAutoScrollSpeed(v)
+      })}
       <button class="btn btn-xs" onclick="toggleStageFullscreen(true)" title="Sakrij gornje trake za puni prikaz na bini / tabletu">⛶ Puni ekran</button>
       <button class="btn btn-xs" onclick="printActiveSong()" title="Ispiši ili spremi čist A4 PDF pjesme">🖨 PDF</button>
       <div class="toolbar-sep"></div>
@@ -2102,9 +2411,14 @@ function renderSongToolbar() {
 
       <div class="toolbar-sep"></div>
       <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Prored:</span>
-      <select class="pv-spacing-select" onchange="setPvSpacingPreset(this.value)" title="Odaberi vrstu proreda (akordi ostaju vidljivi)">
-        ${Object.entries(PV_SPACING_PRESETS).map(([k, v]) => `<option value="${k}" ${curSpKey === k ? "selected" : ""}>${v.label}</option>`).join("")}
-      </select>
+      ${renderRitmoDropdown({
+        id: "tb_pv_spacing",
+        value: curSpKey,
+        size: "xs",
+        title: "Odaberi vrstu proreda (akordi ostaju vidljivi)",
+        options: Object.entries(PV_SPACING_PRESETS).map(([k, v]) => ({ value: k, label: v.label })),
+        onSelect: (v) => setPvSpacingPreset(v)
+      })}
       <button class="btn btn-xs" onclick="adjustPvSize('pvLineGap', -2, 0, 28)" title="Smanji razmak između redaka">−</button>
       <span style="font-size:11.5px;font-weight:700;min-width:22px;text-align:center;">${prefs.pvLineGap}</span>
       <button class="btn btn-xs" onclick="adjustPvSize('pvLineGap', 2, 0, 28)" title="Povećaj razmak između redaka">+</button>
@@ -2151,15 +2465,26 @@ function renderWorkspace() {
         </div>
         <div class="field">
           <label>Tonalitet</label>
-          <select onchange="updateSongField('key', this.value)">
-            ${RitmoNotation.ALL_KEYS.map(k => `<option value="${k}" ${song.key === k ? "selected" : ""}>${k}</option>`).join("")}
-          </select>
+          ${renderRitmoDropdown({
+            id: "song_key",
+            value: song.key || "G",
+            size: "full",
+            title: "Odaberi tonalitet pjesme",
+            options: RitmoNotation.ALL_KEYS.map(k => ({ value: k, label: k })),
+            onSelect: (v) => { updateSongField("key", v); renderWorkspace(); }
+          })}
         </div>
         <div class="field">
           <label>Mjera</label>
-          <select onchange="updateSongField('meter', this.value)">
-            ${["4/4","2/4","3/4","6/8","7/8","9/8"].map(m => `<option value="${m}" ${song.meter === m ? "selected" : ""}>${m}</option>`).join("")}
-          </select>
+          ${renderRitmoDropdown({
+            id: "song_meter",
+            value: song.meter || "4/4",
+            size: "full",
+            title: "Odaberi mjeru ili upiši vlastitu (npr. 5/8, 7/8, 11/8)",
+            options: [...new Set([...METER_PRESETS, song.meter || "4/4"])].map(m => ({ value: m, label: m })),
+            customPlaceholder: "Vlastita (npr. 11/8)…",
+            onSelect: (v) => { updateSongField("meter", v); renderWorkspace(); }
+          })}
         </div>
         <div class="field">
           <label>Tempo (BPM)</label>
@@ -2173,10 +2498,19 @@ function renderWorkspace() {
           ${(song.tags || []).map((t, i) => `
             <span class="tag-chip">${esc(t)} <button onclick="removeSongTag(${i})" title="Ukloni tag">×</button></span>
           `).join("")}
-          <input id="tagInputBox" list="existingTagsList" placeholder="npr. set1, set2…" onkeydown="onTagInputKey(event)">
-          <datalist id="existingTagsList">
-            ${allTags.map(t => `<option value="${esc(t)}"></option>`).join("")}
-          </datalist>
+          <input id="tagInputBox" placeholder="Upiši novi tag ili odaberi iz liste…" onkeydown="onTagInputKey(event)">
+          ${renderRitmoDropdown({
+            id: "song_tags_picker",
+            value: "",
+            displayLabel: "+ Tagovi",
+            size: "xs",
+            title: "Odaberi ili dodaj tagove / setove",
+            multiValues: song.tags || [],
+            options: allTags.map(t => ({ value: t, label: t })),
+            customPlaceholder: "Novi tag (npr. Svatovi)…",
+            keepOpenOnSelect: false,
+            onSelect: (v) => toggleSongTagValue(v)
+          })}
         </div>
       </div>
 
@@ -2218,7 +2552,7 @@ function renderWorkspace() {
   }
 
   html += `<div class="helper-tip">
-    💡 <b>Brzi savjeti:</b> Povuci <b>akord</b> s desne palete na slovo ili klikni na slovo za dodavanje <b>akorda</b> ili <b>tonova/nota</b> unutar stiha. Označi dio teksta mišem i klikni <b>🖍 Oboji označeno</b> s desna za pozadinsku boju teksta.
+    💡 <b>Brzi savjeti:</b> Klikni na bilo koje slovo u stihu za dodavanje/uređivanje <b>akorda</b> i <b>brze oznake</b> (ili povuci brzu oznaku s desna izravno na akord). Desno od stiha dodaj <b>🎼 Notni zapis</b> ili <b>♪ Tekst nota</b>. Označi dio teksta mišem i klikni <b>🖍 Oboji označeno</b> za pozadinsku boju.
   </div>`;
 
   html += renderDropZone(0);
@@ -2456,39 +2790,41 @@ function renderDropZone(insertIdx) {
 
 function renderRepeatControl(blk) {
   const cur = (blk.repeat || "").trim();
-  const presets = ["","1X","2X","3X","4X"];
-  const isCustom = cur !== "" && !presets.includes(cur);
-  const numVal = cur.replace(/[^0-9]/g, "");
+  const baseOpts = [
+    { value: "", label: "Pon. —" },
+    { value: "1X", label: "1X" },
+    { value: "2X", label: "2X" },
+    { value: "3X", label: "3X" },
+    { value: "4X", label: "4X" },
+    { value: "6X", label: "6X" },
+    { value: "8X", label: "8X" }
+  ];
+  if (cur && !baseOpts.some(o => o.value === cur)) {
+    baseOpts.push({ value: cur, label: cur });
+  }
   return `
     <span class="block-repeat-wrap">
-      <select class="block-repeat-select" onchange="onBlockRepeatSelect('${blk.id}', this.value)" title="Broj ponavljanja">
-        <option value="" ${cur === "" ? "selected" : ""}>Pon. —</option>
-        <option value="1X" ${cur === "1X" ? "selected" : ""}>1X</option>
-        <option value="2X" ${cur === "2X" ? "selected" : ""}>2X</option>
-        <option value="3X" ${cur === "3X" ? "selected" : ""}>3X</option>
-        <option value="4X" ${cur === "4X" ? "selected" : ""}>4X</option>
-        <option value="__CUSTOM__" ${isCustom ? "selected" : ""}>Vlastito…</option>
-      </select>
-      ${isCustom ? `
-        <input type="number" min="1" max="99" class="block-repeat-custom" value="${esc(numVal || 5)}"
-               oninput="updateBlockField('${blk.id}','repeat', this.value ? (this.value + 'X') : '')"
-               title="Upiši broj ponavljanja (npr. 10)">
-      ` : ""}
+      ${renderRitmoDropdown({
+        id: "blk_rep_" + blk.id,
+        value: cur,
+        displayLabel: cur || "Pon. —",
+        size: "xs",
+        accent: true,
+        title: "Odaberi ili upiši broj ponavljanja",
+        options: baseOpts,
+        customPlaceholder: "Vlastito (npr. 10)…",
+        customType: "number",
+        customTransform: (raw) => {
+          const digits = String(raw).replace(/[^0-9]/g, "");
+          return digits ? (digits + "X") : "";
+        },
+        onSelect: (v) => {
+          updateBlockField(blk.id, "repeat", v);
+          renderWorkspace();
+        }
+      })}
     </span>
   `;
-}
-
-function onBlockRepeatSelect(blkId, val) {
-  if (val === "__CUSTOM__") {
-    const n = prompt("Upišite broj ponavljanja (npr. 10):", "10");
-    if (n === null) { renderWorkspace(); return; }
-    const clean = n.replace(/[^0-9]/g, "");
-    updateBlockField(blkId, "repeat", clean ? (clean + "X") : "");
-    renderWorkspace();
-    return;
-  }
-  updateBlockField(blkId, "repeat", val);
-  renderWorkspace();
 }
 
 function renderBlockCard(blk, bIdx, totalBlocks) {
@@ -2550,7 +2886,7 @@ function renderBlockCard(blk, bIdx, totalBlocks) {
           <button class="btn btn-xs" ${bIdx === 0 || locker ? "disabled" : ""} onclick="moveBlock(${bIdx}, -1)" title="Pomakni gore">↑</button>
           <button class="btn btn-xs" ${bIdx === totalBlocks - 1 || locker ? "disabled" : ""} onclick="moveBlock(${bIdx}, 1)" title="Pomakni dolje">↓</button>
           <button class="btn btn-xs" ${locker ? "disabled" : ""} onclick="duplicateBlock(${bIdx})" title="Dupliciraj blok">⎘</button>
-          <button class="btn btn-xs btn-danger" ${locker ? "disabled" : ""} onclick="deleteBlock(${bIdx})" title="Obriši blok">✕</button>
+          <button class="btn btn-xs btn-danger" ${locker ? "disabled" : ""} onclick="armInlineDelete(event,'del_blk_${blk.id}',()=>deleteBlock(${bIdx}))" title="Obriši blok (2× klik za potvrdu)">✕</button>
         </div>
       </div>
       <div class="block-body ${locker ? 'block-locked-body' : ''}">${bodyHtml}</div>
@@ -2613,8 +2949,11 @@ function renderLyricLineSegments(blkId, line, interactive) {
       if (interactive) {
         out += `<span class="cp-chord-chip" draggable="true"
                   ondragstart="onExistingChordDragStart(event,'${blkId}','${line.id}','${c.id}')"
+                  ondragover="onChordChipDragOver(event)"
+                  ondragleave="onChordChipDragLeave(event)"
+                  ondrop="onChordChipDrop(event,'${blkId}','${line.id}','${c.id}')"
                   onclick="openItemPopover(event,'${blkId}','${line.id}',${c.pos},'chord','${c.id}')"
-                  title="Klikni za uređivanje / povuci na drugo slovo">${esc(disp)}</span>${noteHtml}`;
+                  title="Klikni za uređivanje / povuci na drugo slovo ili spusti brzu oznaku">${esc(disp)}</span>${noteHtml}`;
       } else {
         out += `<span class="cp-chord-chip" style="cursor:default;">${esc(disp)}</span>${noteHtml}`;
       }
@@ -2738,9 +3077,11 @@ function renderLyricLineSegments(blkId, line, interactive) {
     html += `<span class="cp-end-drop">${renderAboveSlot(text.length)}<span style="min-height:14px;">&nbsp;</span></span>`;
   }
   if (interactive) {
-    html += `<span class="cp-end-drop" style="margin-left:8px;">
-      <span class="cp-end-slot" onclick="addNotationToLyricLine('${blkId}','${line.id}')"
+    html += `<span class="cp-end-drop cp-end-actions" style="margin-left:8px;">
+      <span class="cp-end-slot" onclick="event.stopPropagation();addNotationToLyricLine('${blkId}','${line.id}')"
             title="Dodaj notni zapis za ovaj stih (prije teksta, na dio teksta ili nakon teksta)">🎼 + Notni zapis</span>
+      <span class="cp-end-slot cp-end-slot-tone" onclick="event.stopPropagation();openLineTextNotesPrompt('${blkId}','${line.id}')"
+            title="Dodaj ili uredi samo upisani tekst nota (npr. a a h g d f e)">♪ ${line.melody ? 'Uredi tekst nota' : '+ Tekst nota'}</span>
     </span>`;
   }
 
@@ -2788,7 +3129,7 @@ function renderLyricBlockBody(blk) {
             <button class="btn btn-xs ${isExp ? 'btn-primary' : ''}" onclick="toggleLineEditor('${line.id}')" title="Uredi tekst, tonove/notni zapis ispod stiha, pozadinsku boju i napomenu">✎</button>
             <button class="btn btn-xs" onclick="moveLine('${blk.id}',${lIdx},-1)" ${lIdx === 0 ? "disabled" : ""}>↑</button>
             <button class="btn btn-xs" onclick="moveLine('${blk.id}',${lIdx},1)" ${lIdx === blk.lines.length - 1 ? "disabled" : ""}>↓</button>
-            <button class="btn btn-xs btn-danger" onclick="deleteLine('${blk.id}',${lIdx})">✕</button>
+            <button class="btn btn-xs btn-danger" onclick="armInlineDelete(event,'del_ln_${line.id}',()=>deleteLine('${blk.id}',${lIdx}))" title="Obriši stih (2× klik)">✕</button>
           </div>
         </div>
         ${isExp ? renderLineExtraEditor(blk.id, line) : ""}
@@ -2899,18 +3240,28 @@ function renderInstrumentalBlockBody(blk) {
           <div style="display:flex;gap:3px;">
             <button class="btn btn-xs ${bar.repeatStart ? 'btn-primary' : ''}" onclick="toggleBarFlag('${blk.id}','${bar.id}','repeatStart')" title="Početak repeticije ||:">||:</button>
             <button class="btn btn-xs ${bar.repeatEnd ? 'btn-primary' : ''}" onclick="toggleBarFlag('${blk.id}','${bar.id}','repeatEnd')" title="Kraj repeticije :||">:||</button>
-            <button class="btn btn-xs btn-danger" onclick="deleteBar('${blk.id}',${idx})">✕</button>
+            <button class="btn btn-xs btn-danger" onclick="armInlineDelete(event,'del_bar_${bar.id}',()=>deleteBar('${blk.id}',${idx}))" title="Obriši takt (2× klik)">✕</button>
           </div>
         </div>
-        <div style="display:flex;gap:4px;">
+        <div style="display:flex;gap:4px;align-items:center;">
           <input class="bar-chord-input" data-blk-chord="${blk.id}" data-bar-idx="${idx}" value="${esc(bar.chord || '')}"
-                 oninput="updateBarField('${blk.id}','${bar.id}','chord',this.value)" placeholder="Akord(i)">
-          <select style="width:52px;font-size:11px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface);color:var(--text);"
-                  onchange="updateBarField('${blk.id}','${bar.id}','ending',this.value)" title="Završetak (prima/sekunda)">
-            <option value="" ${!bar.ending ? "selected" : ""}>—</option>
-            <option value="1." ${bar.ending === "1." ? "selected" : ""}>1.</option>
-            <option value="2." ${bar.ending === "2." ? "selected" : ""}>2.</option>
-          </select>
+                 onkeydown="onBarChordKeyDown(event,'${blk.id}','${bar.id}')"
+                 oninput="updateBarField('${blk.id}','${bar.id}','chord',this.value)" placeholder="Akord (razmak dodaje | )">
+          ${renderRitmoDropdown({
+            id: "bar_end_" + bar.id,
+            value: bar.ending || "",
+            displayLabel: bar.ending || "—",
+            size: "xs",
+            width: "52px",
+            minWidth: 72,
+            title: "Završetak (prima/sekunda)",
+            options: [
+              { value: "", label: "—" },
+              { value: "1.", label: "1." },
+              { value: "2.", label: "2." }
+            ],
+            onSelect: (v) => updateBarField(blk.id, bar.id, "ending", v)
+          })}
         </div>
         <input style="font-size:11px;border:1px solid var(--border-strong);border-radius:5px;padding:3px 6px;background:var(--surface);color:var(--text);"
                value="${esc(bar.chordNote || '')}"
@@ -2973,19 +3324,26 @@ function renderModulationBlockBody(blk) {
         <input value="${esc(blk.transitionNote || '')}"
                oninput="updateBlockField('${blk.id}','transitionNote',this.value)" placeholder="npr. prijelaz">
       </div>
-      <div class="field" style="width:215px;">
+      <div class="field" style="width:225px;">
         <label>Pomak modulacije</label>
-        <select onchange="updateBlockField('${blk.id}','semitones',Number(this.value))">
-          <option value="1" ${cur === 1 ? "selected" : ""}>+½ tona (pola tona gore)</option>
-          <option value="2" ${cur === 2 ? "selected" : ""}>+1 ton (cijeli ton gore)</option>
-          <option value="3" ${cur === 3 ? "selected" : ""}>+1½ tona (ton i pol gore)</option>
-          <option value="4" ${cur === 4 ? "selected" : ""}>+2 tona (dva tona gore)</option>
-          <option value="-1" ${cur === -1 ? "selected" : ""}>−½ tona (pola tona dolje)</option>
-          <option value="-2" ${cur === -2 ? "selected" : ""}>−1 ton (cijeli ton dolje)</option>
-          <option value="-3" ${cur === -3 ? "selected" : ""}>−1½ tona (ton i pol dolje)</option>
-          <option value="-4" ${cur === -4 ? "selected" : ""}>−2 tona (dva tona dolje)</option>
-          <option value="0" ${cur === 0 ? "selected" : ""}>Samo prijelaz (bez pomaka)</option>
-        </select>
+        ${renderRitmoDropdown({
+          id: "mod_semi_" + blk.id,
+          value: String(cur),
+          size: "full",
+          title: "Pomak modulacije",
+          options: [
+            { value: "1", label: "+½ tona (pola tona gore)" },
+            { value: "2", label: "+1 ton (cijeli ton gore)" },
+            { value: "3", label: "+1½ tona (ton i pol gore)" },
+            { value: "4", label: "+2 tona (dva tona gore)" },
+            { value: "-1", label: "−½ tona (pola tona dolje)" },
+            { value: "-2", label: "−1 ton (cijeli ton dolje)" },
+            { value: "-3", label: "−1½ tona (ton i pol dolje)" },
+            { value: "-4", label: "−2 tona (dva tona dolje)" },
+            { value: "0", label: "Samo prijelaz (bez pomaka)" }
+          ],
+          onSelect: (v) => { updateBlockField(blk.id, "semitones", Number(v)); renderWorkspace(); }
+        })}
       </div>
     </div>
   `;
@@ -3033,6 +3391,17 @@ function addNotationToBlock(blkId, defaultPos = "after", lineId = null) {
   captureBlockBefore(blkId);
   const s = getSong(); const blk = s && s.blocks.find(b => b.id === blkId); if (!blk) return;
   if (!Array.isArray(blk.notations)) blk.notations = [];
+
+  // For FOR / UVOD / MEĐUIGRA instrumental blocks: immediately convert & two-way link melody notes!
+  if (blk.type === "instrumental") {
+    const vNames = (blk.voiceNames && blk.voiceNames.length) ? blk.voiceNames : ["Melodija"];
+    const unlinkedVoice = vNames.find(vn => !blk.notations.some(n => n.linkedVoice === vn));
+    if (unlinkedVoice) {
+      convertInstrumentalToNotation(blkId, unlinkedVoice);
+      return;
+    }
+  }
+
   const notObj = makeEmptyNotation(s, {
     label: "NOTNI ZAPIS",
     position: defaultPos,
@@ -3065,14 +3434,14 @@ function addNotationToLyricLine(blkId, lineId) {
   showToast("Dodan notni zapis — iznad crtovlja odaberi dio teksta, prije ili nakon teksta.");
 }
 
-function toggleLineNotation(blkId, lineId) {
+async function toggleLineNotation(blkId, lineId) {
   if (!acquireBlockLock(blkId)) return;
   captureBlockBefore(blkId);
   const s = getSong(); const blk = s && s.blocks.find(b => b.id === blkId);
   const line = blk && (blk.lines || []).find(l => l.id === lineId); if (!line) return;
   if (line.notation) {
     if ((line.notation.items && line.notation.items.length) || line.notation.imageDataUrl) {
-      if (!confirm("Ukloniti notni zapis ispod ovog stiha?")) return;
+      if (!(await ritmoConfirm("Ukloni notni zapis", "Ukloniti notni zapis ispod ovog stiha?", { confirmText: "Ukloni", danger: true }))) return;
     }
     if (focusedNotationId === line.notation.id) focusedNotationId = null;
     line.notation = null;
@@ -3112,10 +3481,10 @@ function updateNotationField(notId, field, val) {
   if (["position", "lineId", "meter", "anchorText"].includes(field)) renderWorkspace();
 }
 
-function deleteEmbeddedNotation(notId) {
+async function deleteEmbeddedNotation(notId) {
   const ctx = findNotationTarget(notId); if (!ctx) return;
   if (!acquireBlockLock(ctx.blk.id)) return;
-  if (!confirm("Ukloniti ovaj notni zapis?")) return;
+  if (!(await ritmoConfirm("Ukloni notni zapis", "Ukloniti ovaj notni zapis?", { confirmText: "Ukloni", danger: true }))) return;
   captureBlockBefore(ctx.blk.id);
   if (ctx.line) ctx.line.notation = null;
   else if (ctx.nIdx >= 0) ctx.blk.notations.splice(ctx.nIdx, 1);
@@ -3142,27 +3511,43 @@ function renderEmbeddedNotationEditor(blk, notObj, attachedLine = null) {
     return `
       <div class="embedded-not-pos-bar">
         <span style="font-weight:800;color:var(--text-muted);">Pozicija:</span>
-        <select style="padding:3px 6px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface);color:var(--text);font-weight:700;"
-                onchange="updateNotationField('${notId}','position',this.value)">
-          <option value="before" ${notObj.position === "before" ? "selected" : ""}>Prije teksta / sadržaja</option>
-          ${isLyric ? `<option value="part" ${notObj.position === "part" ? "selected" : ""}>Na određeni dio teksta</option>` : ""}
-          <option value="after" ${notObj.position === "after" ? "selected" : ""}>Nakon teksta / sadržaja</option>
-        </select>
+        ${renderRitmoDropdown({
+          id: "not_pos_" + notId,
+          value: notObj.position || "after",
+          size: "xs",
+          options: [
+            { value: "before", label: "Prije teksta / sadržaja" },
+            ...(isLyric ? [{ value: "part", label: "Na određeni dio teksta" }] : []),
+            { value: "after", label: "Nakon teksta / sadržaja" }
+          ],
+          onSelect: (v) => updateNotationField(notId, "position", v)
+        })}
         ${(isLyric && notObj.position === "part") ? `
-          <select style="padding:3px 6px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface);color:var(--text);max-width:210px;"
-                  onchange="updateNotationField('${notId}','lineId',this.value)" title="Odaberi stih">
-            ${blk.lines.map((l, i) => `<option value="${l.id}" ${notObj.lineId === l.id ? "selected" : ""}>Stih ${i + 1}: ${esc(l.text.slice(0, 32))}</option>`).join("")}
-          </select>
+          ${renderRitmoDropdown({
+            id: "not_line_" + notId,
+            value: notObj.lineId || (curLine ? curLine.id : ""),
+            size: "xs",
+            style: "max-width:210px;",
+            title: "Odaberi stih",
+            options: blk.lines.map((l, i) => ({ value: l.id, label: `Stih ${i + 1}: ${l.text.slice(0, 32)}` })),
+            onSelect: (v) => updateNotationField(notId, "lineId", v)
+          })}
           <input style="flex:1;min-width:130px;padding:3px 7px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface);color:var(--text);font-size:0.8rem;"
                  value="${esc(notObj.anchorText || '')}"
                  oninput="updateNotationField('${notId}','anchorText',this.value)"
                  placeholder="Dio teksta (npr. riječ ili fraza)…">
-          ${words.length ? `<select style="padding:3px 5px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface);color:var(--text);font-size:0.78rem;"
-                  onchange="if(this.value){updateNotationField('${notId}','anchorText',this.value);this.value='';}" title="Brzi odabir riječi iz stiha">
-            <option value="">Brzi odabir riječi…</option>
-            <option value="${esc(curLine.text)}">[Cijeli stih]</option>
-            ${words.map(w => `<option value="${esc(w)}">${esc(w)}</option>`).join("")}
-          </select>` : ""}
+          ${words.length ? renderRitmoDropdown({
+            id: "not_word_" + notId,
+            value: "",
+            displayLabel: "Brzi odabir riječi…",
+            size: "xs",
+            title: "Brzi odabir riječi iz stiha",
+            options: [
+              { value: curLine.text, label: "[Cijeli stih]" },
+              ...words.map(w => ({ value: w, label: w }))
+            ],
+            onSelect: (v) => { if (v) updateNotationField(notId, "anchorText", v); }
+          }) : ""}
         ` : ""}
       </div>
     `;
@@ -3247,11 +3632,18 @@ function renderEmbeddedNotationEditor(blk, notObj, attachedLine = null) {
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <button class="btn btn-sm btn-primary" onclick="playNotationById('${notId}')">🎸 Odsviraj (gitara)</button>
           <button class="btn btn-sm" onclick="stopNotationPlayback('${notId}')">■ Stop</button>
-          <select class="not-speed-select" onchange="setNotationSpeed(this.value)" title="Brzina reprodukcije nota za vježbanje">
-            <option value="0.5" ${(Number(prefs.notationSpeed) || 1) === 0.5 ? "selected" : ""}>50%</option>
-            <option value="0.75" ${(Number(prefs.notationSpeed) || 1) === 0.75 ? "selected" : ""}>75%</option>
-            <option value="1" ${(Number(prefs.notationSpeed) || 1) === 1 ? "selected" : ""}>100%</option>
-          </select>
+          ${renderRitmoDropdown({
+            id: "not_spd_ed_" + notId,
+            value: String(Number(prefs.notationSpeed) || 1),
+            size: "xs",
+            title: "Brzina reprodukcije nota za vježbanje",
+            options: [
+              { value: "0.5", label: "50%" },
+              { value: "0.75", label: "75%" },
+              { value: "1", label: "100%" }
+            ],
+            onSelect: (v) => setNotationSpeed(v)
+          })}
           <label class="btn btn-sm" style="margin:0;">
             📷 Slika nota
             <input type="file" accept="image/*" style="display:none;" onchange="uploadNotationImage(event, '${notId}')">
@@ -3260,18 +3652,27 @@ function renderEmbeddedNotationEditor(blk, notObj, attachedLine = null) {
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <span class="notation-focus-badge ${focusedNotationId === notId ? 'active' : ''}" id="notFocus_${notId}">${focusedNotationId === notId ? "⌨ Tipkovnica aktivna" : "Klikni note za ⌨"}</span>
           <span style="font-size:12px;font-weight:700;color:var(--text-muted);">Tonalitet:</span>
-          <select style="padding:4px 7px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);font-weight:700;"
-                  onchange="onNotationKeyChange('${notId}', this.value)">
-            ${RitmoNotation.ALL_KEYS.map(k => `<option value="${k}" ${(notObj.key || song.key || "C") === k ? "selected" : ""}>${k}</option>`).join("")}
-          </select>
+          ${renderRitmoDropdown({
+            id: "not_key_" + notId,
+            value: notObj.key || song.key || "C",
+            size: "sm",
+            title: "Tonalitet notnog zapisa",
+            options: RitmoNotation.ALL_KEYS.map(k => ({ value: k, label: k })),
+            onSelect: (v) => onNotationKeyChange(notId, v)
+          })}
           <label style="font-size:11px;color:var(--text-muted);display:inline-flex;align-items:center;gap:3px;cursor:pointer;" title="Ako je označeno, promjena tonaliteta pomiče i postojeće note">
             <input type="checkbox" ${notationKeyTranspose ? "checked" : ""} onchange="notationKeyTranspose=this.checked"> Transponiraj note
           </label>
           <span style="font-size:12px;color:var(--text-muted);">Mjera:</span>
-          <select style="padding:4px 6px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);"
-                  onchange="updateNotationField('${notId}','meter',this.value)">
-            ${["4/4","2/4","3/4","6/8","7/8","9/8"].map(m => `<option value="${m}" ${(notObj.meter || "4/4") === m ? "selected" : ""}>${m}</option>`).join("")}
-          </select>
+          ${renderRitmoDropdown({
+            id: "not_meter_" + notId,
+            value: notObj.meter || "4/4",
+            size: "sm",
+            title: "Mjera notnog zapisa (ili vlastiti upis)",
+            options: [...new Set([...METER_PRESETS, notObj.meter || "4/4"])].map(m => ({ value: m, label: m })),
+            customPlaceholder: "Vlastita (npr. 11/8)…",
+            onSelect: (v) => updateNotationField(notId, "meter", v)
+          })}
           <span style="font-size:12px;color:var(--text-muted);">BPM:</span>
           <input type="number" style="width:62px;padding:4px 6px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);color:var(--text);"
                  value="${esc(notObj.tempo || song.bpm || 115)}" oninput="updateNotationField('${notId}','tempo',Number(this.value))">
@@ -3404,8 +3805,30 @@ function parseInstrumentalBarsToItems(blk, voiceName, existingItems = []) {
         added++;
         return;
       }
-      const m = clean.match(/^([A-H])([#b]?)(\d)?(?:\/(\d+)(\.?))?$/);
-      if (m) {
+      const solfegeMap = {
+        cis: ["C", "#"], dis: ["D", "#"], eis: ["E", "#"], fis: ["F", "#"], gis: ["G", "#"], ais: ["A", "#"], his: ["H", "#"],
+        des: ["D", "b"], es: ["E", "b"], fes: ["F", "b"], ges: ["G", "b"], as: ["A", "b"], ces: ["C", "b"], bes: ["B", ""]
+      };
+      let parsedLetter = null, parsedAcc = "", parsedOct = null, parsedDur = null, parsedDot = false;
+      const sm = clean.match(/^(cis|dis|eis|fis|gis|ais|his|des|es|fes|ges|as|ces|bes)(\d)?(?:\/(\d+)(\.?))?$/i);
+      if (sm) {
+        const pair = solfegeMap[sm[1].toLowerCase()];
+        parsedLetter = pair[0]; parsedAcc = pair[1];
+        parsedOct = sm[2] ? parseInt(sm[2], 10) : null;
+        parsedDur = sm[3] ? parseInt(sm[3], 10) : null;
+        parsedDot = !!sm[4];
+      } else {
+        const m = clean.match(/^([A-Ha-h])([#b]?)(\d)?(?:\/(\d+)(\.?))?$/);
+        if (m) {
+          parsedLetter = m[1].toUpperCase();
+          parsedAcc = m[2] || "";
+          parsedOct = m[3] ? parseInt(m[3], 10) : null;
+          parsedDur = m[4] ? parseInt(m[4], 10) : null;
+          parsedDot = !!m[5];
+        }
+      }
+      if (parsedLetter) {
+        const m = [clean, parsedLetter, parsedAcc, parsedOct !== null ? String(parsedOct) : "", parsedDur !== null ? String(parsedDur) : "", parsedDot ? "." : ""];
         const wantName = (m[1] === "B" && !m[2]) ? "B" : (m[1] + m[2]);
         // First try same index if pitch name matches, else nearest unused matching pitch name in same bar, else same index
         let prev = null;
@@ -3639,7 +4062,7 @@ function notDeleteSelected(notId) {
   refreshNotationBlock(notId);
 }
 
-function notSetChordOnSelected(notId) {
+async function notSetChordOnSelected(notId) {
   const ctx = findNotationTarget(notId); if (!ctx) return;
   const ui = getNotUi(notId);
   if (ui.selIdx < 0 || !ctx.notObj.items[ui.selIdx] || ctx.notObj.items[ui.selIdx].kind === "bar") {
@@ -3648,7 +4071,7 @@ function notSetChordOnSelected(notId) {
   }
   captureBlockBefore(ctx.blk.id);
   const it = ctx.notObj.items[ui.selIdx];
-  const ch = prompt("Upišite akord iznad odabrane note (ostavi prazno za uklanjanje):", it.chord || "");
+  const ch = await ritmoPrompt("Akord iznad odabrane note", { label: "Naziv akorda (prazno uklanja akord)", defaultValue: it.chord || "", placeholder: "npr. G, Am, D7, H7…", mono: true });
   if (ch === null) return;
   it.chord = ch.trim();
   refreshNotationBlock(notId);
@@ -3755,11 +4178,18 @@ function renderPreviewNotationBox(song, notObj, prefFlat) {
           ${notObj.position === "part" && notObj.anchorText ? `<span class="not-anchor-badge">Uz: "${esc(notObj.anchorText)}"</span>` : ""}
         </div>
         ${hasItems ? `<div style="display:flex;gap:4px;align-items:center;">
-          <select class="not-speed-select" onchange="setNotationSpeed(this.value)" title="Brzina vježbanja">
-            <option value="0.5" ${(Number(prefs.notationSpeed) || 1) === 0.5 ? "selected" : ""}>50%</option>
-            <option value="0.75" ${(Number(prefs.notationSpeed) || 1) === 0.75 ? "selected" : ""}>75%</option>
-            <option value="1" ${(Number(prefs.notationSpeed) || 1) === 1 ? "selected" : ""}>100%</option>
-          </select>
+          ${renderRitmoDropdown({
+            id: "not_spd_pv_" + notObj.id,
+            value: String(Number(prefs.notationSpeed) || 1),
+            size: "xs",
+            title: "Brzina vježbanja",
+            options: [
+              { value: "0.5", label: "50%" },
+              { value: "0.75", label: "75%" },
+              { value: "1", label: "100%" }
+            ],
+            onSelect: (v) => setNotationSpeed(v)
+          })}
           <button class="btn btn-xs" onclick="playNotationById('${notObj.id}')">🎸 Odsviraj</button>
           <button class="btn btn-xs" onclick="stopNotationPlayback('${notObj.id}')">■</button>
         </div>` : ""}
@@ -3958,9 +4388,9 @@ function duplicateActiveSong() {
   saveState("Pjesma duplicirana", null, true, { songId: copy.id, orderDirty: true }); renderAll(); showToast("Pjesma duplicirana.");
 }
 
-function deleteActiveSong() {
+async function deleteActiveSong() {
   const s = getSong(); if (!s) return;
-  if (!confirm(`Želite li obrisati pjesmu "${s.title}"?`)) return;
+  if (!(await ritmoConfirm("Obriši pjesmu", `Želite li obrisati pjesmu "${s.title}"?`, { confirmText: "Obriši", danger: true }))) return;
   pushLibraryUndo(`Obrisana pjesma: ${s.title}`);
   const delId = s.id;
   if (!state.deletedSongs) state.deletedSongs = {};
@@ -3998,14 +4428,26 @@ function onTagInputKey(e) {
   }
 }
 function removeSongTag(idx) { const s = getSong(); if (!s) return; s.tags.splice(idx, 1); saveState(); renderAll(); }
+function toggleSongTagValue(val) {
+  const clean = String(val || "").replace(/,/g, "").trim(); if (!clean) return;
+  const s = getSong(); if (!s) return;
+  if (!Array.isArray(s.tags)) s.tags = [];
+  const idx = s.tags.indexOf(clean);
+  if (idx >= 0) s.tags.splice(idx, 1);
+  else s.tags.push(clean);
+  saveState("Ažurirani tagovi pjesme"); renderAll();
+}
 
-function addSongAudio() {
-  const name = prompt("Naziv audio snimke (npr. uvod.m4a):"); if (!name) return;
-  const url = prompt("Poveznica (npr. Google Drive link):", "https://");
+async function addSongAudio() {
+  const res = await ritmoMultiPrompt("Dodaj audio snimku", [
+    { key: "name", label: "Naziv snimke", placeholder: "npr. uvod.m4a" },
+    { key: "url", label: "Poveznica (Google Drive / URL)", value: "https://", placeholder: "https://drive.google.com/..." }
+  ], { confirmText: "Dodaj snimku" });
+  if (!res || !res.name || !res.name.trim()) return;
   const s = getSong(); if (!s) return;
   if (!s.audioLinks) s.audioLinks = [];
-  s.audioLinks.push({ name: name.trim(), url: (url || "").trim() });
-  saveState(); renderWorkspace();
+  s.audioLinks.push({ name: res.name.trim(), url: (res.url || "").trim() });
+  saveState("Dodan audio link"); renderWorkspace();
 }
 function removeSongAudio(idx) { const s = getSong(); if (!s) return; s.audioLinks.splice(idx, 1); saveState(); renderWorkspace(); }
 
@@ -4040,14 +4482,7 @@ function deleteQuickNote(e, idx) {
   savePrefs(); renderRightPalette();
 }
 
-function quickTipChord(ch) { showToast(`Povuci "${ch}" na slovo u stihu ili klikni na slovo.`); }
-function addCustomChordToPalette() {
-  const inp = document.getElementById("customChordInput");
-  const val = inp.value.trim(); if (!val) return;
-  const el = document.getElementById("customChordChip");
-  el.textContent = val; el.style.display = "block"; el.dataset.chord = val;
-  showToast(`Akord "${val}" spreman za povlačenje!`);
-}
+
 
 function setActiveHighlightColor(col) {
   activeHighlightColor = col;
@@ -4217,22 +4652,106 @@ function updateBlockField(blkId, field, val) {
   b[field] = val; saveState("Ažuriran segment (" + field + ")", blkId);
   if (field === "meter") renderWorkspace();
 }
-function setBlockAudio(blkId) {
+async function setBlockAudio(blkId) {
   if (!acquireBlockLock(blkId)) return;
-  const name = prompt("Naziv audio snimke za ovaj dio (npr. Forspil.m4a):"); if (!name) return;
-  const url = prompt("Link na snimku:", "https://");
+  const res = await ritmoMultiPrompt("Dodaj audio snimku za ovaj dio", [
+    { key: "name", label: "Naziv snimke", placeholder: "npr. Forspil.m4a" },
+    { key: "url", label: "Poveznica na snimku", value: "https://", placeholder: "https://drive.google.com/..." }
+  ], { confirmText: "Dodaj snimku" });
+  if (!res || !res.name || !res.name.trim()) return;
   captureBlockBefore(blkId);
   const s = getSong(); const b = s && s.blocks.find(x => x.id === blkId); if (!b) return;
-  b.audio = { name: name.trim(), url: (url || "").trim() }; saveState("Dodan audio link u blok", blkId); renderWorkspace();
+  b.audio = { name: res.name.trim(), url: (res.url || "").trim() }; saveState("Dodan audio link u blok", blkId); renderWorkspace();
 }
 function clearBlockAudio(blkId) { updateBlockField(blkId, "audio", null); renderWorkspace(); }
 
 /* --- INLINE CHORD & INLINE TONE DRAG & DROP + DUAL POPOVER --- */
-function onPaletteChordDragStart(e, chord) {
-  dragPayload = { kind: "new_chord", chord, note: activeQuickNote };
-  e.dataTransfer.setData("text/plain", "chord:" + chord); e.dataTransfer.effectAllowed = "copy";
+function onQuickNoteDragStart(e, noteText) {
+  dragPayload = { kind: "quick_note", note: noteText };
+  e.dataTransfer.setData("text/plain", "qnote:" + noteText);
+  e.dataTransfer.effectAllowed = "copy";
 }
-function onCustomChordDragStart(e) { const ch = e.currentTarget.dataset.chord; if (ch) onPaletteChordDragStart(e, ch); }
+function onChordChipDragOver(e) {
+  if (!dragPayload || dragPayload.kind !== "quick_note") return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.currentTarget.classList.add("qn-drop-target");
+}
+function onChordChipDragLeave(e) {
+  e.currentTarget.classList.remove("qn-drop-target");
+}
+function onChordChipDrop(e, blkId, lineId, chordId) {
+  if (!dragPayload || dragPayload.kind !== "quick_note") return;
+  e.preventDefault();
+  e.stopPropagation();
+  e.currentTarget.classList.remove("qn-drop-target");
+  if (!acquireBlockLock(blkId)) return;
+  captureBlockBefore(blkId);
+  const s = getSong();
+  const blk = s && s.blocks.find(b => b.id === blkId);
+  const line = blk && blk.lines.find(l => l.id === lineId);
+  const ch = line && line.chords.find(c => c.id === chordId);
+  if (ch) {
+    ch.note = dragPayload.note || "";
+    saveState("Dodana brza oznaka uz akord " + ch.chord, blkId);
+    renderWorkspace();
+    showToast(`Oznaka "${ch.note}" dodana uz akord ${ch.chord}.`);
+  }
+  dragPayload = null;
+}
+
+async function openLineTextNotesPrompt(blkId, lineId) {
+  if (!acquireBlockLock(blkId)) return;
+  const s = getSong();
+  const blk = s && s.blocks.find(b => b.id === blkId);
+  const line = blk && blk.lines.find(l => l.id === lineId);
+  if (!line) return;
+  const val = await ritmoPrompt("Upisani tekst nota uz stih", {
+    message: `Stih: "${line.text.slice(0, 60)}"`,
+    label: "Note kao tekst (razdvojene razmakom, npr. a a h g d f e)",
+    defaultValue: line.melody || "",
+    placeholder: "npr. a a h g d f e | C H A",
+    mono: true,
+    confirmText: "Spremi note"
+  });
+  if (val === null) return;
+  captureBlockBefore(blkId);
+  line.melody = val.trim();
+  saveState("Uređen tekst nota uz stih", blkId);
+  renderWorkspace();
+}
+
+function onBarChordKeyDown(e, blkId, barId) {
+  const inp = e.currentTarget;
+  if (!inp) return;
+  const start = inp.selectionStart;
+  const end = inp.selectionEnd;
+  const val = inp.value;
+
+  if (e.key === " " && start === end) {
+    const before = val.slice(0, start);
+    const after = val.slice(end);
+    // Insert " | " automatically right after a typed chord token (avoid double pipes!)
+    if (before.trim() && !/\|\s*$/.test(before)) {
+      e.preventDefault();
+      const left = before.replace(/\s+$/, "");
+      const right = after.replace(/^\s+/, "");
+      const nextVal = left + " | " + right;
+      const newCaret = left.length + 3;
+      inp.value = nextVal;
+      inp.setSelectionRange(newCaret, newCaret);
+      updateBarField(blkId, barId, "chord", nextVal);
+    } else if (/\|\s+$/.test(before)) {
+      e.preventDefault();
+    }
+  } else if (e.key === "Backspace" && start === end && start >= 3 && val.slice(start - 3, start) === " | ") {
+    e.preventDefault();
+    const nextVal = val.slice(0, start - 3) + val.slice(end);
+    inp.value = nextVal;
+    inp.setSelectionRange(start - 3, start - 3);
+    updateBarField(blkId, barId, "chord", nextVal);
+  }
+}
 function onExistingChordDragStart(e, blkId, lineId, chordId) {
   e.stopPropagation(); dragPayload = { kind: "move_chord", blkId, lineId, chordId };
   e.dataTransfer.setData("text/plain", "move_chord:" + chordId); e.dataTransfer.effectAllowed = "move";
@@ -4308,14 +4827,12 @@ function renderItemPopoverContent(anchorRect) {
   if (mode === "chord") {
     const existing = itemId ? line.chords.find(c => c.id === itemId) : null;
     const diatonic = getDiatonicChordsForKey(s.key);
+    const initNote = existing ? (existing.note || activeQuickNote || "") : (activeQuickNote || "");
+    const qNotes = prefs.quickNotes || [];
     pop.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <span style="font-size:12px;color:var(--text-muted);font-weight:700;">Pozicija: …${esc(snippet)}…</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:12px;color:var(--text-muted);font-weight:700;">🎸 Akord · …${esc(snippet)}…</span>
         <button class="btn btn-xs" onclick="closeChordPopover()">✕</button>
-      </div>
-      <div class="pop-tabs">
-        <button class="pop-tab active" onclick="switchPopoverMode('chord')">🎸 Akord</button>
-        <button class="pop-tab" onclick="switchPopoverMode('tone')">♪ Tonovi / Note</button>
       </div>
       <div style="display:flex;gap:6px;margin-bottom:8px;">
         <input id="popChordVal" style="flex:1;font-family:var(--font-mono);font-weight:800;font-size:15px;color:var(--accent);padding:6px 8px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface);"
@@ -4327,15 +4844,24 @@ function renderItemPopoverContent(anchorRect) {
         ` : ""}
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:8px;">
-        ${diatonic.slice(0, 12).map(ch => `
+        ${diatonic.slice(0, 14).map(ch => `
           <button class="btn btn-xs" style="font-family:var(--font-mono);color:var(--accent);"
-                  onclick="document.getElementById('popChordVal').value='${escJsArg(ch)}'">${esc(ch)}</button>
+                  onclick="document.getElementById('popChordVal').value='${escJsArg(ch)}';document.getElementById('popChordVal').focus();">${esc(ch)}</button>
         `).join("")}
       </div>
-      <div class="field" style="margin-bottom:10px;">
-        <label>Kratka oznaka (čisti tekst)</label>
-        <input id="popChordNote" value="${esc(existing ? (existing.note || '') : activeQuickNote)}" placeholder="npr. na stih, dum, dva takta…">
+      <div class="field" style="margin-bottom:6px;">
+        <label>Brza oznaka uz akord</label>
+        <input id="popChordNote" value="${esc(initNote)}" placeholder="npr. na stih, dum, dva takta…"
+               onkeydown="if(event.key==='Enter'){saveItemPopover();}">
       </div>
+      ${qNotes.length ? `
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:10px;">
+          ${qNotes.map(qn => `
+            <button type="button" class="btn btn-xs" style="font-size:11px;"
+                    onclick="const el=document.getElementById('popChordNote');if(el){el.value=(el.value.trim()==='${escJsArg(qn)}')?'':'${escJsArg(qn)}';}">${esc(qn)}</button>
+          `).join("")}
+        </div>
+      ` : ""}
       <div style="display:flex;justify-content:space-between;gap:6px;">
         ${existing ? `<button class="btn btn-sm btn-danger" onclick="deletePopoverItem()">Obriši</button>` : `<span></span>`}
         <button class="btn btn-sm btn-primary" onclick="saveItemPopover()">Spremi akord</button>
@@ -4344,13 +4870,9 @@ function renderItemPopoverContent(anchorRect) {
   } else {
     const existing = itemId ? (line.tones || []).find(t => t.id === itemId) : null;
     pop.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <span style="font-size:12px;color:var(--text-muted);font-weight:700;">Pozicija: …${esc(snippet)}…</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:12px;color:var(--text-muted);font-weight:700;">♪ Tonovi · …${esc(snippet)}…</span>
         <button class="btn btn-xs" onclick="closeChordPopover()">✕</button>
-      </div>
-      <div class="pop-tabs">
-        <button class="pop-tab" onclick="switchPopoverMode('chord')">🎸 Akord</button>
-        <button class="pop-tab active" onclick="switchPopoverMode('tone')">♪ Tonovi / Note</button>
       </div>
       <div style="display:flex;gap:6px;margin-bottom:8px;">
         <input id="popToneVal" style="flex:1;font-family:var(--font-mono);font-weight:800;font-size:14px;padding:6px 8px;border:1px solid var(--tone-border);border-radius:6px;background:var(--tone-bg);color:var(--tone-color);"
@@ -4524,7 +5046,11 @@ function toggleBarFlag(blkId, barId, flag) {
 }
 function syncLinkedNotationsFromBars(blk, onlyVoice = null) {
   if (!blk || blk.type !== "instrumental" || !Array.isArray(blk.notations)) return;
+  const firstVoice = (blk.voiceNames && blk.voiceNames[0]) || "Melodija";
   blk.notations.forEach(notObj => {
+    if (!notObj.linkedVoice && blk.notations.length === 1) {
+      notObj.linkedVoice = firstVoice;
+    }
     if (!notObj.linkedVoice) return;
     if (onlyVoice && notObj.linkedVoice !== onlyVoice) return;
     notObj.items = parseInstrumentalBarsToItems(blk, notObj.linkedVoice, notObj.items);
@@ -4551,9 +5077,10 @@ function updateBarVoice(blkId, barId, vName, val) {
   syncLinkedNotationsFromBars(blk, vName);
   saveState("Uređeni tonovi u dionici " + vName, blkId);
 }
-function addVoice(blkId) {
+async function addVoice(blkId) {
   if (!acquireBlockLock(blkId)) return;
-  const name = prompt("Naziv nove dionice (npr. 1. glas, 2. glas):"); if (!name) return;
+  const name = await ritmoPrompt("Nova dionica", { label: "Naziv nove dionice", placeholder: "npr. 1. glas, 2. glas, Bisernica", confirmText: "Dodaj" });
+  if (!name || !name.trim()) return;
   captureBlockBefore(blkId);
   const s = getSong(); const blk = s.blocks.find(b => b.id === blkId); if (!blk) return;
   if (!blk.voiceNames) blk.voiceNames = ["Melodija"];
@@ -4568,11 +5095,15 @@ function removeVoice(blkId, vi) {
   const removedName = blk.voiceNames[vi];
   blk.voiceNames.splice(vi, 1); saveState("Uklonjena dionica " + removedName, blkId); renderWorkspace();
 }
-function quickImportBars(blkId) {
+async function quickImportBars(blkId) {
   if (!acquireBlockLock(blkId)) return;
-  const chordsRaw = prompt("Akordi po taktovima odvojeni znakom | (npr. Em | Am | D | G):");
-  if (chordsRaw === null) return;
-  const notesRaw = prompt("Tonovi melodije po taktovima odvojeni znakom | (opcionalno):") || "";
+  const res = await ritmoMultiPrompt("Brzi unos taktova (|)", [
+    { key: "chords", label: "Akordi po taktovima odvojeni znakom |", placeholder: "npr. Em | Am | D | G", mono: true },
+    { key: "notes", label: "Tonovi melodije po taktovima odvojeni znakom | (opcionalno)", placeholder: "npr. e f# g | a h c | d e f# | g", mono: true }
+  ], { confirmText: "Dodaj taktove" });
+  if (!res) return;
+  const chordsRaw = res.chords || "";
+  const notesRaw = res.notes || "";
   const cArr = chordsRaw.split("|").map(x => x.trim()).filter(Boolean);
   const nArr = notesRaw.split("|").map(x => x.trim());
   const len = Math.max(cArr.length, nArr.filter(Boolean).length);
@@ -4653,11 +5184,12 @@ function removeNotationImage(notId) {
   saveState("Uklonjena slika nota", ctx.blk.id);
   renderWorkspace();
 }
-function addChordOnImage(e, notId) {
+async function addChordOnImage(e, notId) {
   if (e.target.classList.contains("img-chord-pin")) return;
   const rect = e.currentTarget.getBoundingClientRect();
   const xPct = Math.round(((e.clientX - rect.left) / rect.width) * 100);
-  const ch = prompt("Akord iznad ove pozicije na slici (npr. Em, Am, F#m, H7):"); if (!ch) return;
+  const ch = await ritmoPrompt("Akord iznad slike nota", { label: "Naziv akorda", placeholder: "npr. Em, Am, F#m, H7", mono: true });
+  if (!ch || !ch.trim()) return;
   const ctx = findNotationTarget(notId); if (!ctx) return;
   captureBlockBefore(ctx.blk.id);
   if (!ctx.notObj.imageChords) ctx.notObj.imageChords = [];
@@ -4678,13 +5210,13 @@ function dropChordOnImage(e, notId) {
   saveState("Dodan akord iznad slike nota", ctx.blk.id);
   renderWorkspace();
 }
-function editImageChord(e, notId, icId) {
+async function editImageChord(e, notId, icId) {
   e.stopPropagation();
   const ctx = findNotationTarget(notId); if (!ctx) return;
   const idx = (ctx.notObj.imageChords || []).findIndex(x => x.id === icId); if (idx < 0) return;
   captureBlockBefore(ctx.blk.id);
   const ic = ctx.notObj.imageChords[idx];
-  const nv = prompt("Uredi akord (ostavi prazno za brisanje):", ic.chord);
+  const nv = await ritmoPrompt("Uredi akord na slici", { label: "Akord (ostavi prazno za brisanje)", defaultValue: ic.chord, mono: true });
   if (nv === null) return;
   if (!nv.trim()) ctx.notObj.imageChords.splice(idx, 1); else ic.chord = nv.trim();
   saveState("Uređen akord iznad slike nota", ctx.blk.id);
@@ -5233,7 +5765,7 @@ function songToMarkdown(song, opts) {
 
 function getExportOptions() {
   return {
-    scope: document.getElementById("expScope").value,
+    scope: exportScopeVal,
     includeChords: document.getElementById("expChords").checked,
     includeMelody: document.getElementById("expMelody").checked,
     includeHighlights: document.getElementById("expHighlights").checked,
@@ -5264,13 +5796,28 @@ function buildExportMarkdown() {
   const opts = getExportOptions();
   return getExportSongsList(opts.scope).map(s => songToMarkdown(s, opts)).join("\n\n");
 }
+function renderExportScopeDropdown() {
+  const mount = document.getElementById("expScopeDropMount");
+  if (!mount) return;
+  if (exportScopeVal === "tag" && activeTagFilter === "__ALL__") exportScopeVal = "all";
+  mount.innerHTML = renderRitmoDropdown({
+    id: "export_scope",
+    value: exportScopeVal,
+    size: "sm",
+    options: [
+      { value: "all", label: "Cijela biblioteka (sve pjesme)" },
+      { value: "current", label: "Samo trenutna pjesma" },
+      { value: "tag", label: activeTagFilter === "__ALL__" ? "Filtrirani tag (odaberite tag lijevo)" : `Samo tag "${activeTagFilter}"`, disabled: activeTagFilter === "__ALL__" }
+    ],
+    onSelect: (v) => {
+      exportScopeVal = v;
+      renderExportScopeDropdown();
+      updateExportPreview();
+    }
+  });
+}
 function openExportModal() {
-  const scopeSel = document.getElementById("expScope");
-  const tagOpt = scopeSel.querySelector('option[value="tag"]');
-  if (tagOpt) {
-    tagOpt.textContent = activeTagFilter === "__ALL__" ? "Filtrirani tag (odaberite tag lijevo)" : `Samo tag "${activeTagFilter}"`;
-    tagOpt.disabled = activeTagFilter === "__ALL__";
-  }
+  renderExportScopeDropdown();
   updateExportPreview();
   document.getElementById("exportModal").classList.add("open");
 }
@@ -5351,14 +5898,14 @@ function importAppendFile(e) {
       renderAll();
       if (document.getElementById("loginOverlay").classList.contains("open")) openLoginModal();
       showToast(`Dodano ${addedSongs} novih pjesama na kraj liste${addedMembers ? ` i ${addedMembers} profila` : ""} (postojeći raspored sačuvan)!`);
-    } catch (err) { alert("Greška pri učitavanju datoteke: " + err.message); }
+    } catch (err) { ritmoAlert("Greška pri učitavanju", "Greška pri učitavanju datoteke: " + err.message); }
   };
   reader.readAsText(file); e.target.value = "";
 }
 
-function importReplaceStudioJson(e) {
+async function importReplaceStudioJson(e) {
   const file = e.target.files && e.target.files[0]; if (!file) return;
-  if (!confirm("Ovo će ZAMIJENITI sve trenutne pjesme sadržajem odabranog backupa. Želite li nastaviti? (Za samo dodavanje na kraj liste koristite gumb 'Učitaj'.)")) {
+  if (!(await ritmoConfirm("Zamijeni cijelu bazu", "Ovo će ZAMIJENITI sve trenutne pjesme sadržajem odabranog backupa. Želite li nastaviti? (Za samo dodavanje na kraj liste koristite gumb 'Učitaj'.)", { confirmText: "Zamijeni sve", danger: true }))) {
     e.target.value = ""; return;
   }
   const reader = new FileReader();
@@ -5374,13 +5921,13 @@ function importReplaceStudioJson(e) {
       renderAll();
       if (document.getElementById("loginOverlay").classList.contains("open")) openLoginModal();
       showToast(`Baza zamijenjena (${state.members.length} profila, ${state.songs.length} pjesama).`);
-    } catch (err) { alert("Greška pri učitavanju JSON datoteke: " + err.message); }
+    } catch (err) { ritmoAlert("Greška pri učitavanju JSON-a", "Greška pri učitavanju JSON datoteke: " + err.message); }
   };
   reader.readAsText(file); e.target.value = "";
 }
 
-function resetDemoData() {
-  if (!confirm("Očistiti sve lokalne pjesme iz ove baze? (Prvo napravite Backup .json ako želite sačuvati podatke.)")) return;
+async function resetDemoData() {
+  if (!(await ritmoConfirm("Očisti lokalnu bazu", "Očistiti sve lokalne pjesme iz ove baze? (Prvo napravite Backup .json ako želite sačuvati podatke.)", { confirmText: "Očisti bazu", danger: true }))) return;
   const keepMembers = [...(state.members || [])];
   state = normalizeState({ ...JSON.parse(JSON.stringify(INITIAL_SHARED)), members: keepMembers });
   activeSongId = null; transposeOffset = 0;
@@ -5390,6 +5937,10 @@ function resetDemoData() {
 }
 
 document.addEventListener("click", (e) => {
+  const rdm = document.getElementById("ritmoDropdownMenu");
+  if (rdm && rdm.classList.contains("open") && !rdm.contains(e.target) && !(activeRdropTrigger && activeRdropTrigger.contains(e.target))) {
+    closeRitmoDropdown();
+  }
   const pop = document.getElementById("chordPopover");
   if (pop && pop.classList.contains("open") && !pop.contains(e.target)) closeChordPopover();
   const ppop = document.getElementById("presencePopover");
@@ -5398,6 +5949,13 @@ document.addEventListener("click", (e) => {
     ppop.classList.remove("open");
   }
 });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (ritmoDialogResolve) { e.preventDefault(); closeRitmoDialog(null); return; }
+    if (activeRdropId) { e.preventDefault(); closeRitmoDropdown(); return; }
+  }
+});
+window.addEventListener("resize", closeRitmoDropdown);
 
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -5429,10 +5987,11 @@ document.addEventListener("wheel", (e) => {
 
 window.addEventListener("DOMContentLoaded", async () => {
   RitmoCollab.init({
-    onPresenceChange: () => {
+    onPresenceChange: (_list, isSelf = false) => {
       renderTopbarPresence();
       renderSidebar();
-      if (viewMode === "edit") {
+      // Never wipe/rebuild workspace DOM on local self-presence (prevents eating first click on buttons!)
+      if (!isSelf && viewMode === "edit") {
         const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
         if (tag !== "INPUT" && tag !== "TEXTAREA") renderWorkspace();
       }

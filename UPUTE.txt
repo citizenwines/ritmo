@@ -1,21 +1,19 @@
-RITMO v6 — ČISTA VERZIJA ZA GITHUB & OPTIMIZIRANI FIREBASE
+RITMO v7 — ČISTA VERZIJA ZA GITHUB & OPTIMIZIRANI FIREBASE
 ==========================================================
 
-Tehničke nadogradnje i optimizacija za 500+ pjesama (T1–T10):
-- Firebase spremanje po pojedinoj pjesmi (/v6/songs/{id}) s laganim indeksom revizija (/v6/meta/songRevs) — umjesto slanja svih pjesama pri svakoj izmjeni.
-- Snapshotovi (/v6/snapshots), Povijest (/v6/history) i slike nota (/v6/images) odvojeni od redovnog autosavea i učitavaju se po potrebi.
-- Sigurna normalizacija praznih nizova iz Firebasea i pametno spajanje izmjena po segmentima bez gaženja tuđeg rada.
-- Popravljen povratni .md uvoz/izvoz (notni zapisi, tonovi, instrumentali, modulacije i audio linkovi).
-- Poboljšana dvosmjerna sinkronizacija taktova (brisanje taktova i čuvanje oktava/trajanja po pojedinom taktu).
-- Potpuna pokrivenost zaključavanja segmenata, povijesti promjena i Undo/Redo radnji (bez trzanja kod slika nota).
-- Reprodukcija notnog zapisa poštuje znakove ponavljanja (|: ... :|).
-- Service Worker koristi Network-First za vlastite datoteke (ažuriranja s GitHuba vide se odmah) i zaobilazi Firebase zahtjeve.
-
-Funkcionalne novosti (F2–F8):
-- F2: Drag & Drop preslagivanje pjesama u lijevom popisu i zasebno unutar svakog seta/taga + Prethodna/Sljedeća i swipe u Probi/Gaži.
-- F3: Auto-scroll s brzinom 1–10 i Puni ekran (Stage Fullscreen) s plutajućim kontrolama.
-- F4: Vizualno isticanje riječi u stihu na koju je vezan ugrađeni notni zapis.
-- F5: Čisti ispis i izvoz u A4 PDF (gumb 🖨 PDF i @media print stilovi).
-- F6: Grupiranje osminki/šesnaestinki gredama (beamovi) u notnom zapisu + brzina vježbanja 50% / 75% / 100%.
-- F7: Redo brisanja pjesama (↷) u lijevom izborniku + klikabilni gumb "↶ Poništi" u obavijesti na dnu ekrana.
-- F8: Pretraga i po stihovima unutar pjesama + 5 načina sortiranja popisa.
+Novosti i ispravci u v7:
+- Puni ekran (Proba & Gaža): ispravljena CSS mreža (grid-template-columns: 1fr) — pjesma se sada uredno prikazuje preko cijelog ekrana uz plutajuće kontrole (uključujući i brzinu auto-scrolla).
+- Auto-scroll prilagođen pjesmama od ~3 minute: 5 znatno sporijih, fino kalibriranih brzina (Brzina 1–5).
+- Nula nativnih skočnih prozora preglednika ("github.io says..."): svih 26 nativnih alert/confirm/prompt prozora zamijenjeno je ugrađenim RITMO modalima i inline unosom.
+- Jedinstveni statični padajući izbornici (dropdown): svih 18 nativnih <select> izbornika i odabir tagova zamijenjeni su ugrađenim dropdownom koji se uvijek otvara statično od samog okvira (nikad ne skače prema gore) i ima integrirani vlastiti upis gdje je potreban.
+- Proširene mjere: 2/4, 3/4, 4/4, 5/8, 7/8, 6/8, 9/8, 12/8 + vlastiti upis mjere (za pjesmu i za notni zapis).
+- FOR / instrumental blokovi:
+  * Dodane jasne dvotočke na znakovima ponavljanja (||: i :||) u prikazu Proba, Gaža i Uređivanje.
+  * Dvosmjerna sinkronizacija Melodija <-> Notni zapis sada prepoznaje i mala slova (npr. a a h g d f e) i europske nazive (cis, dis, fis, gis, es, as...), te klik na "+ Notni zapis" u FOR bloku odmah ucrtava postojeće note.
+  * Automatsko umetanje " | " pri pritisku razmaknice nakon akorda unutar istog takta.
+- Uređivanje strofa i refrena:
+  * Uklonjena desna paleta akorda; klik na slovo usred stiha otvara čist prozor isključivo za akord i brzu oznaku.
+  * Brze oznake (Moj profil) mogu se povući (Drag & Drop) izravno na bilo koji akord ili odabrati jednim klikom u prozoru akorda te su jasno vidljive u Uređivanju, Probi i Gaži.
+  * Desno od gumba "🎼 + Notni zapis" na svakom stihu dodan je gumb "♪ + Tekst nota" za brzi upis nota kao teksta (npr. a a h g d f e).
+- Jedan klik za dodavanje, sigurna zaštita za brisanje: uklonjen bug koji je zahtijevao dvostruki klik pri dodavanju notnog zapisa i drugih elemenata; gumbi "✕" za brisanje imaju sigurnu zaštitu (2× klik ili in-app potvrda).
+- Automatsko čišćenje zaostalih praznih "#" napomena pri učitavanju JSON baze.

@@ -60,13 +60,7 @@
         <input class="search-input" placeholder="Traži naslov, izvođača, stihove, tag…" oninput="onSearchInput(this.value)">
         <div class="sidebar-sort-row">
           <span style="font-size:0.74rem;font-weight:700;color:var(--text-muted);">Poredak:</span>
-          <select id="sidebarSortSelect" class="sidebar-sort-select" onchange="setSongSortMode(this.value)" title="Način sortiranja popisa (Ručno omogućuje Drag &amp; Drop preslagivanje)">
-            <option value="manual">Ručno (Drag &amp; Drop)</option>
-            <option value="alpha">A–Ž (Naslov)</option>
-            <option value="artist">Izvođač (A–Ž)</option>
-            <option value="updated">Zadnje mijenjano</option>
-            <option value="key">Po tonalitetu</option>
-          </select>
+<div id="sidebarSortDropMount" style="flex:1;min-width:0;"></div>
         </div>
         <div>
           <div style="font-size:0.75rem;font-weight:800;text-transform:uppercase;color:var(--text-muted);margin-bottom:5px;">Tagovi / Setovi</div>
@@ -88,23 +82,7 @@
 
     <aside class="right-panel">
       <div class="palette-section">
-        <div class="palette-title">
-          <span>🎸 Akordi (Drag &amp; Drop)</span>
-          <span id="paletteKeyLabel" style="color:var(--accent);"></span>
-        </div>
-        <div class="chord-grid" id="chordPaletteGrid"></div>
-        <div style="display:flex;gap:5px;margin-top:8px;">
-          <input id="customChordInput" placeholder="Vlastiti akord (npr. F#m7, H6)…"
-                 style="flex:1;padding:5px 7px;border:1px solid var(--border-strong);border-radius:6px;font-family:var(--font-mono);font-size:0.85rem;background:var(--surface);color:var(--text);"
-                 onkeydown="if(event.key==='Enter'){addCustomChordToPalette();}">
-          <button class="btn btn-xs" onclick="addCustomChordToPalette()">Pripremi</button>
-        </div>
-        <div id="customChordChip" class="palette-chord" draggable="true" ondragstart="onCustomChordDragStart(event)"
-             style="display:none;margin-top:6px;border-color:var(--accent);background:var(--accent-soft);"></div>
-      </div>
-
-      <div class="palette-section">
-        <div class="palette-title"><span>🏷 Brze oznake (Moj profil)</span></div>
+        <div class="palette-title"><span>🏷 Brze oznake (Moj profil)</span><span style="font-size:10px;font-weight:600;text-transform:none;">klik ili povuci na akord</span></div>
         <div style="display:flex;flex-wrap:wrap;gap:4px;" id="paletteNotePills"></div>
         <div style="display:flex;gap:5px;margin-top:8px;">
           <input id="customQuickNoteInput" placeholder="Nova oznaka po želji…"
@@ -250,11 +228,7 @@
             <button class="btn btn-sm btn-primary" onclick="applyExportPreset('gaza')">🎤 Čisti .md (Gaža)</button>
             <button class="btn btn-sm" onclick="applyExportPreset('full')">🎧 Puni .md (Svi slojevi)</button>
           </div>
-          <select id="expScope" style="padding:6px 9px;border:1px solid var(--border-strong);border-radius:7px;font-weight:700;background:var(--surface);color:var(--text);" onchange="updateExportPreview()">
-            <option value="all">Cijela biblioteka (sve pjesme)</option>
-            <option value="current">Samo trenutna pjesma</option>
-            <option value="tag">Samo filtrirani tag</option>
-          </select>
+<div id="expScopeDropMount"></div>
         </div>
 
         <div style="display:flex;flex-wrap:wrap;gap:12px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;font-size:0.88rem;font-weight:600;">
@@ -283,6 +257,21 @@
 
   <!-- STAGE FULLSCREEN FLOATING CONTROLS (PROBA & GAŽA) -->
   <div class="stage-float-bar" id="stageFloatBar"></div>
+
+  <!-- UNIFIED IN-APP DIALOG MODAL (replaces all native alert / confirm / prompt) -->
+  <div class="modal-backdrop" id="ritmoDialogModal" style="z-index:700;">
+    <div class="modal ritmo-dialog-modal">
+      <div class="modal-head">
+        <h3 id="ritmoDialogTitle">Potvrda</h3>
+        <button type="button" class="btn btn-sm" onclick="closeRitmoDialog(null)">✕</button>
+      </div>
+      <div class="modal-body" id="ritmoDialogBody"></div>
+      <div class="modal-foot" id="ritmoDialogFoot"></div>
+    </div>
+  </div>
+
+  <!-- GLOBAL FLOATING DROPDOWN MENU (static anchor below trigger, tag-style design) -->
+  <div id="ritmoDropdownMenu" class="rdrop-menu" role="listbox"></div>
 
   <div class="toast" id="toast"></div>
 
