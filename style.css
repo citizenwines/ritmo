@@ -1555,3 +1555,147 @@ body.stage-fullscreen .stage-float-bar {
   background: rgba(255,255,255,0.24);
   border-color: rgba(255,255,255,0.5);
 }
+
+
+/* ============================================================================
+   RITMO v8 — 120% BASELINE SCALE (100% = OLD 120%, MAX 120% = EXTRA +20%),
+              REM-SCALED CHROME PANELS, BLOCK TAB FOCUS & HELP MANUAL TABLES
+   ============================================================================ */
+
+/* New 100% baseline = 16.8px (exact previous 120%); slider 80%..120% scales smoothly on top */
+html {
+  font-size: calc(16.8px * var(--ui-scale));
+}
+
+/* Harmonize shell column proportions for comfortable reading at 100% and up to 120% */
+.topbar {
+  min-height: 3.65rem;
+  height: auto;
+  padding: 0.35rem 0.9rem;
+  flex-wrap: wrap;
+}
+.studio-shell {
+  height: calc(100vh - 3.7rem);
+  grid-template-columns: 18.8rem 1fr 20rem;
+}
+.studio-shell.sidebar-hidden { grid-template-columns: 0px 1fr 20rem; }
+.studio-shell.preview-wide { grid-template-columns: 18.4rem 1fr 0px; }
+.studio-shell.preview-wide.sidebar-hidden { grid-template-columns: 0px 1fr 0px; }
+@media (max-width: 1280px) {
+  .studio-shell { grid-template-columns: 16.4rem 1fr 17.6rem; }
+  .studio-shell.sidebar-hidden { grid-template-columns: 0px 1fr 17.6rem; }
+  .studio-shell.preview-wide { grid-template-columns: 16rem 1fr 0px; }
+}
+
+/* Convert fixed px chrome sizes in Left Sidebar, Song Toolbar & Right Panel to rem so everything scales together */
+.panel-head { padding: 0.78rem; gap: 0.55rem; }
+.search-input { padding: 0.52rem 0.68rem; font-size: 0.88rem; }
+.tag-filter-bar { gap: 0.35rem; max-height: 6.4rem; }
+.tag-pill { font-size: 0.76rem; padding: 0.22rem 0.62rem; }
+.song-list { padding: 0.52rem; gap: 0.42rem; }
+.song-item { padding: 0.66rem 0.72rem; }
+.song-item-title { font-size: 0.9rem; }
+.song-item-sub { font-size: 0.78rem; gap: 0.35rem; }
+.mini-tag { font-size: 0.7rem; padding: 0.1rem 0.42rem; }
+.key-badge { font-size: 0.78rem; padding: 0.16rem 0.48rem; }
+.left-footer { padding: 0.6rem 0.72rem; }
+
+.song-toolbar { padding: 0.52rem 0.88rem; gap: 0.5rem; }
+.toolbar-group { gap: 0.4rem; }
+.toolbar-sep { height: 1.45rem; }
+.layer-toggle { font-size: 0.82rem; padding: 0.28rem 0.55rem; gap: 0.28rem; }
+.bpm-btn { font-size: 0.84rem; padding: 0.26rem 0.68rem; gap: 0.4rem; }
+.bpm-dot { width: 0.62rem; height: 0.62rem; }
+
+.right-panel { padding: 0.78rem; gap: 0.78rem; }
+.palette-section { padding: 0.68rem; }
+.palette-title { font-size: 0.76rem; margin-bottom: 0.52rem; }
+.palette-blocks-grid { gap: 0.36rem; }
+.palette-block { font-size: 0.8rem; padding: 0.46rem 0.54rem; }
+.quick-note-chip { font-size: 0.78rem; padding: 0.22rem 0.5rem; }
+.hl-dot { width: 1.5rem; height: 1.5rem; }
+
+/* Clear visual focus ring when navigating between blocks with Tab / Shift+Tab */
+.block-card {
+  outline: none;
+}
+.block-card:focus-visible,
+.block-card.kbd-block-focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+}
+
+/* Volume slider rows in Options */
+.vol-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.vol-slider-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.vol-pct-val {
+  min-width: 3rem;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 0.86rem;
+}
+
+/* Help / Manual Modal Tables */
+.help-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+}
+.help-section {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  padding: 0.78rem 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.help-section h4 {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 900;
+  color: var(--accent);
+}
+.help-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+.help-table th,
+.help-table td {
+  text-align: left;
+  padding: 0.42rem 0.52rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.help-table th {
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+  font-weight: 800;
+}
+.help-table tr:last-child td {
+  border-bottom: none;
+}
+.help-kbd {
+  display: inline-block;
+  padding: 0.1rem 0.42rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 800;
+  white-space: nowrap;
+}

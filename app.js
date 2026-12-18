@@ -107,6 +107,7 @@ let hasUnsavedChanges = false;
 let lastSavedAt = null;
 let optionsActiveTab = "appearance";
 let historyActiveTab = "changes";
+let helpActiveTab = "toolbars";
 let historySongFilter = "current";
 let historyUserFilter = "__ALL__";
 let pendingBeforeBlocks = new Map(); // blockId -> deep clone captured before a burst of edits
@@ -425,9 +426,16 @@ function applyThemeAndTypography() {
   root.setProperty("--topbar-bg", isDark ? "#171e29" : topbar);
   root.setProperty("--topbar-dark", isDark ? accent : hover);
 
-  // Entire app & icon scale (80% - 130%)
-  const sc = Math.max(80, Math.min(130, Number(prefs.uiScale) || 100)) / 100;
+  // Entire app & icon scale (80% - 120%; 100% baseline = previous 120%)
+  const clampedUi = Math.max(80, Math.min(120, Number(prefs.uiScale) || 100));
+  const sc = clampedUi / 100;
   root.setProperty("--ui-scale", String(sc));
+
+  // Sync per-profile audio volumes (guitar notation & metronome)
+  const gVol = (typeof prefs.guitarVolume === "number") ? prefs.guitarVolume : 85;
+  const mVol = (typeof prefs.metronomeVolume === "number") ? prefs.metronomeVolume : 85;
+  RitmoAudio.setGuitarVolume(Math.max(0, Math.min(100, gVol)) / 100);
+  RitmoAudio.setMetronomeVolume(Math.max(0, Math.min(100, mVol)) / 100);
 
   // Proba & Gaža typography + spacing preset
   const spKey = (prefs.pvSpacingPreset && PV_SPACING_PRESETS[prefs.pvSpacingPreset])
@@ -1187,17 +1195,51 @@ function renderOptionsModalBody() {
       <div class="opt-section">
         <div class="opt-row">
           <div>
-            <strong>Veličina aplikacije i ikona</strong>
-            <div style="font-size:0.8rem;color:var(--text-muted);">Smanji ili povećaj cijelo sučelje i ikone (${prefs.uiScale || 100}%).</div>
+            <strong>Veličina sučelja, izbornika i ikona</strong>
+            <div style="font-size:0.8rem;color:var(--text-muted);">Osnovni prikaz (100%) odgovara prijašnjem prikazu od 120%; dodatno povećanje do 120%.</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <button class="btn btn-sm" onclick="adjustUiScale(-5)">−</button>
-            <strong style="min-width:44px;text-align:center;font-family:var(--font-mono);">${prefs.uiScale || 100}%</strong>
+            <strong style="min-width:44px;text-align:center;font-family:var(--font-mono);">${Math.max(80, Math.min(120, Number(prefs.uiScale) || 100))}%</strong>
             <button class="btn btn-sm" onclick="adjustUiScale(5)">+</button>
             <button class="btn btn-xs" onclick="setUiScale(100)">100%</button>
           </div>
         </div>
-        <input type="range" min="80" max="130" step="5" value="${prefs.uiScale || 100}" oninput="setUiScale(Number(this.value))" style="width:100%;accent-color:var(--accent);">
+        <input type="range" min="80" max="120" step="5" value="${Math.max(80, Math.min(120, Number(prefs.uiScale) || 100))}" oninput="setUiScale(Number(this.value))" style="width:100%;accent-color:var(--accent);">
+      </div>
+
+      <div class="opt-section">
+        <strong>🔊 Glasnoća zvuka (Moj profil)</strong>
+        <div>
+          <div class="opt-row" style="margin-bottom:4px;">
+            <span style="font-size:0.84rem;font-weight:700;">🎸 Zvuk gitare u notnim zapisima</span>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button class="btn btn-xs" onclick="adjustGuitarVolume(-10)">−</button>
+              <span class="vol-pct-val" id="optGuitarVolVal">${typeof prefs.guitarVolume === "number" ? prefs.guitarVolume : 85}%</span>
+              <button class="btn btn-xs" onclick="adjustGuitarVolume(10)">+</button>
+              <button class="btn btn-xs btn-primary" onclick="testGuitarVolume()" title="Odsviraj probni ton gitare">▶ Test</button>
+            </div>
+          </div>
+          <div class="vol-slider-row">
+            <input type="range" min="0" max="100" step="5" value="${typeof prefs.guitarVolume === "number" ? prefs.guitarVolume : 85}"
+                   oninput="setGuitarVolume(Number(this.value), true)">
+          </div>
+        </div>
+        <div>
+          <div class="opt-row" style="margin-bottom:4px;">
+            <span style="font-size:0.84rem;font-weight:700;">🥁 Zvuk metronoma</span>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button class="btn btn-xs" onclick="adjustMetronomeVolume(-10)">−</button>
+              <span class="vol-pct-val" id="optMetroVolVal">${typeof prefs.metronomeVolume === "number" ? prefs.metronomeVolume : 85}%</span>
+              <button class="btn btn-xs" onclick="adjustMetronomeVolume(10)">+</button>
+              <button class="btn btn-xs btn-primary" onclick="testMetronomeVolume()" title="Odsviraj probni klik metronoma">▶ Test</button>
+            </div>
+          </div>
+          <div class="vol-slider-row">
+            <input type="range" min="0" max="100" step="5" value="${typeof prefs.metronomeVolume === "number" ? prefs.metronomeVolume : 85}"
+                   oninput="setMetronomeVolume(Number(this.value), true)">
+          </div>
+        </div>
       </div>
     `;
   } else if (optionsActiveTab === "files") {
@@ -1303,8 +1345,55 @@ function renderOptionsModalBody() {
 function setUserTheme(t) { prefs.theme = t; savePrefs(); applyThemeAndTypography(); renderWorkspace(); renderOptionsModalBody(); }
 function setUserPalette(p) { prefs.palette = p; savePrefs(); applyThemeAndTypography(); renderOptionsModalBody(); }
 function setUserCustomColor(hex) { prefs.customColor = hex; prefs.palette = "custom"; savePrefs(); applyThemeAndTypography(); renderOptionsModalBody(); }
-function setUiScale(val) { prefs.uiScale = Math.max(80, Math.min(130, val)); savePrefs(); applyThemeAndTypography(); renderOptionsModalBody(); }
+function setUiScale(val) { prefs.uiScale = Math.max(80, Math.min(120, val)); savePrefs(); applyThemeAndTypography(); renderOptionsModalBody(); }
 function adjustUiScale(delta) { setUiScale((prefs.uiScale || 100) + delta); }
+
+function setGuitarVolume(val, fromSlider = false) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+  prefs.guitarVolume = v;
+  RitmoAudio.setGuitarVolume(v / 100);
+  savePrefs();
+  if (fromSlider) {
+    const lbl = document.getElementById("optGuitarVolVal");
+    if (lbl) lbl.textContent = v + "%";
+  } else {
+    renderOptionsModalBody();
+  }
+}
+function adjustGuitarVolume(delta) {
+  const cur = (typeof prefs.guitarVolume === "number") ? prefs.guitarVolume : 85;
+  setGuitarVolume(cur + delta, false);
+}
+function testGuitarVolume() {
+  const v = (typeof prefs.guitarVolume === "number") ? prefs.guitarVolume : 85;
+  RitmoAudio.setGuitarVolume(v / 100);
+  if (v === 0) { showToast("Zvuk gitare je utišan (0%)."); return; }
+  RitmoAudio.playGuitarMidi(64, null, 0.55, 0.46);
+  setTimeout(() => RitmoAudio.playGuitarMidi(69, null, 0.65, 0.46), 170);
+}
+
+function setMetronomeVolume(val, fromSlider = false) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+  prefs.metronomeVolume = v;
+  RitmoAudio.setMetronomeVolume(v / 100);
+  savePrefs();
+  if (fromSlider) {
+    const lbl = document.getElementById("optMetroVolVal");
+    if (lbl) lbl.textContent = v + "%";
+  } else {
+    renderOptionsModalBody();
+  }
+}
+function adjustMetronomeVolume(delta) {
+  const cur = (typeof prefs.metronomeVolume === "number") ? prefs.metronomeVolume : 85;
+  setMetronomeVolume(cur + delta, false);
+}
+function testMetronomeVolume() {
+  const v = (typeof prefs.metronomeVolume === "number") ? prefs.metronomeVolume : 85;
+  RitmoAudio.setMetronomeVolume(v / 100);
+  if (v === 0) { showToast("Zvuk metronoma je utišan (0%)."); return; }
+  RitmoAudio.playTestClick();
+}
 function setUserAutosave(on) {
   prefs.autosave = !!on;
   savePrefs();
@@ -2295,15 +2384,15 @@ function renderRightPalette() {
     <input type="color" value="${esc(activeHighlightColor)}" onchange="setActiveHighlightColor(this.value)"
            style="width:28px;height:24px;border:1px solid var(--border-strong);border-radius:5px;padding:0;cursor:pointer;"
            title="Odaberi bilo koju boju">
-    <button class="btn btn-xs btn-primary" onclick="highlightCurrentTextSelection()" title="Označi mišem dio teksta u stihu pa klikni">🖍 Oboji označeno</button>
+    <button class="btn btn-xs btn-primary" onclick="highlightCurrentTextSelection()" title="Označi mišem dio teksta u stihu pa klikni (Alt+B)">🖍 Oboji označeno</button>
   `;
 
-  // 10 exact structure blocks
-  document.getElementById("paletteBlocksGrid").innerHTML = BLOCK_TEMPLATES.map(bt => `
+  // 9 structure blocks with keyboard shortcut hints (Alt+Shift+1..9)
+  document.getElementById("paletteBlocksGrid").innerHTML = BLOCK_TEMPLATES.map((bt, idx) => `
     <div class="palette-block" draggable="true"
          ondragstart="onPaletteBlockDragStart(event,'${escJsArg(bt.id)}')"
          onclick="appendBlock('${escJsArg(bt.id)}')"
-         title="Povuci na željeno mjesto u pjesmi ili klikni">
+         title="Povuci na željeno mjesto u pjesmi ili klikni (Alt+Shift+${idx + 1})">
       <span>${bt.icon} ${esc(bt.label)}</span>
     </div>
   `).join("");
@@ -2339,17 +2428,17 @@ function renderSongToolbar() {
         <button class="btn btn-xs" id="editUndoBtn" onclick="undoEditAction()" ${editHist.undo.length ? "" : "disabled"} title="Poništi zadnju izmjenu u uređivanju (Ctrl/⌘+Z)">↶ Undo</button>
         <button class="btn btn-xs" id="editRedoBtn" onclick="redoEditAction()" ${editHist.redo.length ? "" : "disabled"} title="Ponovi poništenu izmjenu (Ctrl/⌘+Shift+Z)">↷ Redo</button>
         <div class="toolbar-sep"></div>
-        <span style="font-size:12px;font-weight:700;color:var(--text-muted);">Transpozicija:</span>
-        <button class="btn btn-sm" onclick="changeTranspose(-1)">−½</button>
-        <span class="key-badge" style="font-size:12.5px;padding:3px 9px;">${esc(effKey)} (${trSign})</span>
-        <button class="btn btn-sm" onclick="changeTranspose(1)">+½</button>
-        ${transposeOffset !== 0 ? `<button class="btn btn-xs" onclick="resetTranspose()">Reset</button>` : ""}
+        <span style="font-size:0.82rem;font-weight:700;color:var(--text-muted);">Transpozicija:</span>
+        <button class="btn btn-sm" onclick="changeTranspose(-1)" title="Pola tona dolje (Alt+-)">−½</button>
+        <span class="key-badge" style="font-size:0.84rem;padding:0.18rem 0.55rem;">${esc(effKey)} (${trSign})</span>
+        <button class="btn btn-sm" onclick="changeTranspose(1)" title="Pola tona gore (Alt+=)">+½</button>
+        ${transposeOffset !== 0 ? `<button class="btn btn-xs" onclick="resetTranspose()" title="Vrati izvorni tonalitet (Alt+0)">Reset</button>` : ""}
         <div class="toolbar-sep"></div>
-        <button class="btn btn-sm ${stagingOpen ? 'btn-primary' : ''}" onclick="toggleWholeTextStaging()">📋 Zalijepi cijeli tekst (Drag &amp; Drop)</button>
+        <button class="btn btn-sm ${stagingOpen ? 'btn-primary' : ''}" onclick="toggleWholeTextStaging()" title="Zalijepi cijeli tekst za slaganje blokova (Alt+V)">📋 Zalijepi cijeli tekst (Drag &amp; Drop)</button>
       </div>
       <div class="toolbar-group">
-        <button class="btn btn-sm" onclick="duplicateActiveSong()">⎘ Dupliciraj</button>
-        <button class="btn btn-sm btn-danger" onclick="deleteActiveSong()">✕ Obriši</button>
+        <button class="btn btn-sm" onclick="duplicateActiveSong()" title="Dupliciraj pjesmu (Alt+D)">⎘ Dupliciraj</button>
+        <button class="btn btn-sm btn-danger" onclick="deleteActiveSong()" title="Obriši pjesmu (Alt+Delete)">✕ Obriši</button>
       </div>
     `;
     return;
@@ -2366,26 +2455,26 @@ function renderSongToolbar() {
 
   tb.innerHTML = `
     <div class="toolbar-group">
-      <button class="btn btn-xs" onclick="navigateSong(-1)" ${nav.total <= 1 ? "disabled" : ""} title="Prethodna pjesma u trenutnom setu (ili swipe udesno)">◀</button>
-      <span style="font-size:11.5px;font-weight:800;min-width:34px;text-align:center;color:var(--text-muted);" title="Pozicija u trenutnom popisu / setu">${nav.idx >= 0 ? (nav.idx + 1) : 0}/${nav.total}</span>
-      <button class="btn btn-xs" onclick="navigateSong(1)" ${nav.total <= 1 ? "disabled" : ""} title="Sljedeća pjesma u trenutnom setu (ili swipe ulijevo)">▶</button>
+      <button class="btn btn-xs" onclick="navigateSong(-1)" ${nav.total <= 1 ? "disabled" : ""} title="Prethodna pjesma u setu (Alt+← ili swipe udesno)">◀</button>
+      <span style="font-size:0.78rem;font-weight:800;min-width:2.3rem;text-align:center;color:var(--text-muted);" title="Pozicija u trenutnom popisu / setu">${nav.idx >= 0 ? (nav.idx + 1) : 0}/${nav.total}</span>
+      <button class="btn btn-xs" onclick="navigateSong(1)" ${nav.total <= 1 ? "disabled" : ""} title="Sljedeća pjesma u setu (Alt+→ ili swipe ulijevo)">▶</button>
       <div class="toolbar-sep"></div>
-      <button class="btn btn-xs" onclick="undoPvSettings()" ${pvUndoStack.length ? "" : "disabled"} title="Poništi zadnju promjenu prikaza (Undo)">↶ Undo</button>
-      <button class="btn btn-xs" onclick="redoPvSettings()" ${pvRedoStack.length ? "" : "disabled"} title="Ponovi poništenu promjenu (Redo)">↷ Redo</button>
+      <button class="btn btn-xs" onclick="undoPvSettings()" ${pvUndoStack.length ? "" : "disabled"} title="Poništi zadnju promjenu prikaza (Ctrl+Z)">↶ Undo</button>
+      <button class="btn btn-xs" onclick="redoPvSettings()" ${pvRedoStack.length ? "" : "disabled"} title="Ponovi poništenu promjenu (Ctrl+Shift+Z)">↷ Redo</button>
       <div class="toolbar-sep"></div>
-      <button class="btn btn-sm" onclick="changeTranspose(-1)" title="Pola tona dolje">−½</button>
-      <span class="key-badge" style="font-size:12.5px;padding:3px 9px;">${esc(effKey)} (${trSign})</span>
-      <button class="btn btn-sm" onclick="changeTranspose(1)" title="Pola tona gore">+½</button>
-      ${transposeOffset !== 0 ? `<button class="btn btn-xs" onclick="resetTranspose()">Reset</button>` : ""}
+      <button class="btn btn-sm" onclick="changeTranspose(-1)" title="Pola tona dolje (Alt+-)">−½</button>
+      <span class="key-badge" style="font-size:0.84rem;padding:0.18rem 0.55rem;">${esc(effKey)} (${trSign})</span>
+      <button class="btn btn-sm" onclick="changeTranspose(1)" title="Pola tona gore (Alt+=)">+½</button>
+      ${transposeOffset !== 0 ? `<button class="btn btn-xs" onclick="resetTranspose()" title="Vrati izvorni tonalitet (Alt+0)">Reset</button>` : ""}
       <div class="toolbar-sep"></div>
-      <button class="bpm-btn ${metroOn ? 'playing' : ''}" onclick="toggleSongMetronome()" title="Klikni za pokretanje / zaustavljanje metronoma">
+      <button class="bpm-btn ${metroOn ? 'playing' : ''}" onclick="toggleSongMetronome()" title="Pokreni / zaustavi metronom (Alt+M)">
         <span class="bpm-dot"></span>
         <span class="bpm-label">${bpmNum} BPM${metroOn ? metroBeatDisplay : ""}</span>
       </button>
     </div>
 
     <div class="toolbar-group">
-      <button class="btn btn-xs autoscroll-btn ${autoScrollRunning ? 'running' : ''}" onclick="toggleAutoScroll()" title="Lagano automatsko pomicanje pjesme (Auto-scroll)">${autoScrollRunning ? "⏸ Stop scroll" : "⏬ Auto-scroll"}</button>
+      <button class="btn btn-xs autoscroll-btn ${autoScrollRunning ? 'running' : ''}" onclick="toggleAutoScroll()" title="Automatsko pomicanje pjesme (Alt+Space)">${autoScrollRunning ? "⏸ Stop scroll" : "⏬ Auto-scroll"}</button>
       ${renderRitmoDropdown({
         id: "tb_scroll_spd",
         value: String(scrollSpd),
@@ -2395,22 +2484,22 @@ function renderSongToolbar() {
         options: [1,2,3,4,5].map(v => ({ value: String(v), label: AUTOSCROLL_LABELS[v] })),
         onSelect: (v) => setAutoScrollSpeed(v)
       })}
-      <button class="btn btn-xs" onclick="toggleStageFullscreen(true)" title="Sakrij gornje trake za puni prikaz na bini / tabletu">⛶ Puni ekran</button>
-      <button class="btn btn-xs" onclick="printActiveSong()" title="Ispiši ili spremi čist A4 PDF pjesme">🖨 PDF</button>
+      <button class="btn btn-xs" onclick="toggleStageFullscreen(true)" title="Puni ekran za binu / tablet (Alt+F; Esc za izlaz)">⛶ Puni ekran</button>
+      <button class="btn btn-xs" onclick="printActiveSong()" title="Ispiši ili spremi čist A4 PDF pjesme (Alt+I)">🖨 PDF</button>
       <div class="toolbar-sep"></div>
-      <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Tekst:</span>
-      <button class="btn btn-xs" onclick="adjustPvSize('pvLyricSize', -1, 12, 28)">A−</button>
-      <span style="font-size:11.5px;font-weight:700;min-width:24px;text-align:center;">${prefs.pvLyricSize}</span>
-      <button class="btn btn-xs" onclick="adjustPvSize('pvLyricSize', 1, 12, 28)">A+</button>
+      <span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);">Tekst:</span>
+      <button class="btn btn-xs" onclick="adjustPvSize('pvLyricSize', -1, 12, 28)" title="Smanji tekst (Alt+[)">A−</button>
+      <span style="font-size:0.78rem;font-weight:700;min-width:1.6rem;text-align:center;">${prefs.pvLyricSize}</span>
+      <button class="btn btn-xs" onclick="adjustPvSize('pvLyricSize', 1, 12, 28)" title="Povećaj tekst (Alt+])">A+</button>
 
       <div class="toolbar-sep"></div>
-      <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Akordi:</span>
+      <span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);">Akordi:</span>
       <button class="btn btn-xs" onclick="adjustPvSize('pvChordSize', -1, 11, 26)">−</button>
-      <span style="font-size:11.5px;font-weight:700;min-width:26px;text-align:center;">${prefs.pvChordSize}</span>
+      <span style="font-size:0.78rem;font-weight:700;min-width:1.7rem;text-align:center;">${prefs.pvChordSize}</span>
       <button class="btn btn-xs" onclick="adjustPvSize('pvChordSize', 1, 11, 26)">+</button>
 
       <div class="toolbar-sep"></div>
-      <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">Prored:</span>
+      <span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);">Prored:</span>
       ${renderRitmoDropdown({
         id: "tb_pv_spacing",
         value: curSpKey,
@@ -2865,7 +2954,7 @@ function renderBlockCard(blk, bIdx, totalBlocks) {
 
   return `
     <div class="block-card ${locker ? 'is-locked-other' : ''} ${isMine ? 'is-mine-editing' : ''}"
-         id="blk_${blk.id}" data-block-idx="${bIdx}"
+         id="blk_${blk.id}" data-block-id="${blk.id}" data-block-idx="${bIdx}" tabindex="0"
          style="${locker ? 'border-left-color:' + esc(locker.color) + ';' : ''}"
          onmousedown="if(!${locker ? 'true' : 'false'}){acquireBlockLock('${blk.id}');}">
       ${lockBanner}
@@ -4095,15 +4184,407 @@ function stopNotationPlayback(notId) {
   }
 }
 
-// Global keyboard shortcuts: Notation Editor (↑/↓/⌘+←/→/Backspace) + Undo/Redo in Proba/Gaža & Sidebar
-window.addEventListener("keydown", (e) => {
-  const tag = (document.activeElement && document.activeElement.tagName || "").toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+/* ============================================================================
+   RITMO v8 — IN-APP USER MANUAL / HELP MODAL (❓ UPUTE) & KEYBOARD SHORTCUTS
+   ============================================================================ */
+function openHelpModal(tab = null) {
+  if (tab) helpActiveTab = tab;
+  renderHelpModalBody();
+  document.getElementById("helpModal").classList.add("open");
+}
+function closeHelpModal() {
+  document.getElementById("helpModal").classList.remove("open");
+}
+function switchHelpTab(tab) {
+  helpActiveTab = tab;
+  renderHelpModalBody();
+}
 
-  // F3: Escape exits Stage Fullscreen
-  if (e.key === "Escape" && stageFullscreen) {
+function renderHelpModalBody() {
+  document.querySelectorAll("#helpModal .opt-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.helptab === helpActiveTab));
+  const body = document.getElementById("helpTabBody");
+  if (!body) return;
+
+  if (helpActiveTab === "toolbars") {
+    body.innerHTML = `
+      <div class="help-section">
+        <h4>1. Gornja naslovna traka (Topbar)</h4>
+        <table class="help-table">
+          <thead><tr><th>Element</th><th>Čemu služi</th><th>Prečac</th></tr></thead>
+          <tbody>
+            <tr><td><strong>☰</strong></td><td>Sakriva ili prikazuje lijevi izbornik s popisom pjesama i tagovima (širi prostor za prikaz pjesme).</td><td><span class="help-kbd">Alt+L</span></td></tr>
+            <tr><td><strong>✎ Uređivanje</strong></td><td>Puni način rada za unos i uređivanje teksta, akorda, tonova, blokova, brzih oznaka i notnih zapisa.</td><td><span class="help-kbd">Alt+1</span></td></tr>
+            <tr><td><strong>🎧 Proba</strong></td><td>Prikaz samo za čitanje sa svim slojevima uključenima (akordi, tonovi, boje, napomene, note, audio snimke).</td><td><span class="help-kbd">Alt+2</span></td></tr>
+            <tr><td><strong>🎤 Gaža</strong></td><td>Čisti prikaz za nastup (samo tekst, akordi, boje i napomene — bez nota i audio linkova) s aktivnim Wake Lockom protiv gašenja ekrana.</td><td><span class="help-kbd">Alt+3</span></td></tr>
+            <tr><td><strong>✓ Autosave / 💾 Spremi</strong></td><td>Prikazuje status spremanja. Kad je žut, klik odmah sprema promjene; kad je spremljen, otvara opcije spremanja.</td><td><span class="help-kbd">Ctrl+S</span></td></tr>
+            <tr><td><strong>Online avatari</strong></td><td>Prikazuje tko je od članova trenutno prijavljen i na kojoj pjesmi/segmentu radi (klik otvara detalje i brzi skok).</td><td><span class="help-kbd">Alt+U</span></td></tr>
+            <tr><td><strong>🕒 Povijest</strong></td><td>Pregled svih izmjena po segmentima (uz vraćanje samo jednog segmenta) te popis svih ručno spremljenih verzija (Snapshotova).</td><td><span class="help-kbd">Alt+H</span></td></tr>
+            <tr><td><strong>❓ Upute</strong></td><td>Otvara ovaj priručnik s opisom svih funkcija i tipkovničkih prečaca.</td><td><span class="help-kbd">F1</span></td></tr>
+            <tr><td><strong>⚙ Opcije</strong></td><td>Osobni izgled, veličina sučelja, glasnoća gitare i metronoma, backup/uvoz/izvoz te sinkronizacija (Firebase / mapa).</td><td><span class="help-kbd">Alt+O</span></td></tr>
+            <tr><td><strong>Profil korisnika</strong></td><td>Otvara prozor za prijavu ili prebacivanje na drugi profil člana (svaki profil čuva svoje postavke izgleda i zvuka).</td><td><span class="help-kbd">Alt+P</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>2. Alatna traka iznad pjesme — Uređivanje</h4>
+        <table class="help-table">
+          <thead><tr><th>Gumb</th><th>Čemu služi</th><th>Prečac</th></tr></thead>
+          <tbody>
+            <tr><td><strong>↶ Undo / ↷ Redo</strong></td><td>Poništava ili ponavlja zadnje izmjene na aktivnoj pjesmi (čuva do 80 koraka po pjesmi).</td><td><span class="help-kbd">Ctrl+Z</span> / <span class="help-kbd">Ctrl+Shift+Z</span></td></tr>
+            <tr><td><strong>−½ / Tonalitet / +½ / Reset</strong></td><td>Privremeno transponira akorde, tonove i notne zapise po polutonovima (EU zapis H/B).</td><td><span class="help-kbd">Alt+-</span> / <span class="help-kbd">Alt+=</span> / <span class="help-kbd">Alt+0</span></td></tr>
+            <tr><td><strong>📋 Zalijepi cijeli tekst</strong></td><td>Otvara radni prostor gdje možeš zalijepiti tekst pjesme, podijeliti ga po odlomcima ili retcima i jednim klikom / povlačenjem složiti blokove.</td><td><span class="help-kbd">Alt+V</span></td></tr>
+            <tr><td><strong>⎘ Dupliciraj / ✕ Obriši</strong></td><td>Stvara kopiju trenutne pjesme ili briše pjesmu (uz mogućnost povrata preko Undo gumba u lijevom izborniku).</td><td><span class="help-kbd">Alt+D</span> / <span class="help-kbd">Alt+Del</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>3. Alatna traka iznad pjesme — Proba i Gaža</h4>
+        <table class="help-table">
+          <thead><tr><th>Gumb</th><th>Čemu služi</th><th>Prečac</th></tr></thead>
+          <tbody>
+            <tr><td><strong>◀ 1/N ▶</strong></td><td>Prelazi na prethodnu ili sljedeću pjesmu u trenutnom setu/filtru (na tabletu/mobitelu radi i swipe lijevo/desno).</td><td><span class="help-kbd">Alt+←</span> / <span class="help-kbd">Alt+→</span></td></tr>
+            <tr><td><strong>BPM (Metronom)</strong></td><td>Pokreće ili zaustavlja zvučni i vizualni metronom prema BPM-u i mjeri pjesme (glasnoća se podešava u Opcijama).</td><td><span class="help-kbd">Alt+M</span></td></tr>
+            <tr><td><strong>⏬ Auto-scroll + Brzina 1–5</strong></td><td>Lagano automatski pomiče tekst pjesme u 5 sporih brzina prilagođenih pjesmama od ~3 minute; ručni dodir ili kotačić miša ga zaustavlja.</td><td><span class="help-kbd">Alt+Space</span></td></tr>
+            <tr><td><strong>⛶ Puni ekran</strong></td><td>Sakriva sve gornje i bočne trake za čist prikaz preko cijelog ekrana uz donju plutajuću traku kontrola.</td><td><span class="help-kbd">Alt+F</span> (<span class="help-kbd">Esc</span> izlaz)</td></tr>
+            <tr><td><strong>🖨 PDF</strong></td><td>Otvara čisti A4 ispis ili spremanje pjesme u PDF bez suvišnih gumba sučelja.</td><td><span class="help-kbd">Alt+I</span></td></tr>
+            <tr><td><strong>Tekst / Akordi / Prored</strong></td><td>Neovisno povećavanje/smanjivanje teksta i akorda te 5 gotovih razmaka proreda (spremaju se na tvoj profil).</td><td><span class="help-kbd">Alt+[</span> / <span class="help-kbd">Alt+]</span></td></tr>
+            <tr><td><strong>Slojevi prikaza</strong></td><td>Brzo uključivanje ili skrivanje pojedinih slojeva: Akordi, Tonovi, Boje teksta, Napomene, Note i Audio.</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (helpActiveTab === "panels") {
+    body.innerHTML = `
+      <div class="help-section">
+        <h4>1. Lijevi izbornik (Popis pjesama i setovi)</h4>
+        <table class="help-table">
+          <thead><tr><th>Element</th><th>Čemu služi</th><th>Prečac</th></tr></thead>
+          <tbody>
+            <tr><td><strong>+ Nova pjesma</strong></td><td>Kreira praznu pjesmu (automatski preuzima aktivni tag ako je filtriran neki set).</td><td><span class="help-kbd">Alt+N</span></td></tr>
+            <tr><td><strong>☑ (Višestruki odabir)</strong></td><td>Uključuje kvačice uz pjesme za grupno brisanje više pjesama odjednom.</td><td><span class="help-kbd">Alt+X</span></td></tr>
+            <tr><td><strong>↶ / ↷ (Undo / Redo popisa)</strong></td><td>Vraća obrisane pjesme ili ponavlja radnju na popisu pjesama.</td><td><span class="help-kbd">Alt+Shift+Z</span> / <span class="help-kbd">Y</span></td></tr>
+            <tr><td><strong>Tražilica</strong></td><td>Pretražuje po naslovu, izvođaču, tagu, tonalitetu i <b>stihovima unutar pjesme</b> (oznaka <i>stih</i>).</td><td><span class="help-kbd">Alt+K</span> ili <span class="help-kbd">/</span></td></tr>
+            <tr><td><strong>Poredak (Sortiranje)</strong></td><td>5 načina: <i>Ručno (Drag &amp; Drop)</i>, <i>A–Ž</i>, <i>Izvođač</i>, <i>Zadnje mijenjano</i>, <i>Po tonalitetu</i>.</td><td>—</td></tr>
+            <tr><td><strong>Tagovi / Setovi</strong></td><td>Filtrira popis po setu (npr. Proba, Svatovski, Prvi, Drugi, Treći). U ručnom poretku svaki set čuva <b>vlastiti Drag &amp; Drop redoslijed</b> (ručica ⠿).</td><td><span class="help-kbd">Alt+↑</span> / <span class="help-kbd">Alt+↓</span></td></tr>
+            <tr><td><strong>Status sinkronizacije (dno)</strong></td><td>Prikazuje radiš li lokalno, preko zajedničke mape ili uživo preko Firebasea.</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>2. Desni izbornik (Alati u Uređivanju)</h4>
+        <table class="help-table">
+          <thead><tr><th>Sekcija</th><th>Čemu služi</th><th>Prečac</th></tr></thead>
+          <tbody>
+            <tr><td><strong>🏷 Brze oznake (Moj profil)</strong></td><td>Osobne oznake (npr. <i>na stih</i>, <i>dum</i>, <i>trz.</i>, <i>stop</i>, <i>dva takta</i>). Možeš ih <b>povući (Drag &amp; Drop)</b> izravno na bilo koji akord u strofi/refrenu ili kliknuti za predodabir pri unosu novog akorda.</td><td><span class="help-kbd">Alt+Q</span></td></tr>
+            <tr><td><strong>🖍 Pozadinska boja teksta</strong></td><td>Odaberi boju (ili vlastitu nijansu), mišem označi dio teksta u bilo kojem stihu i klikni <b>Oboji označeno</b> (npr. žuto za dio do kojeg se ponavlja).</td><td><span class="help-kbd">Alt+B</span></td></tr>
+            <tr><td><strong>🧱 Blokovi strukture</strong></td><td>9 tipova blokova koje dodaješ na kraj pjesme klikom ili umećeš točno između postojećih blokova povlačenjem (Drag &amp; Drop).</td><td><span class="help-kbd">Alt+Shift+1</span>–<span class="help-kbd">9</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (helpActiveTab === "blocks") {
+    body.innerHTML = `
+      <div class="help-section">
+        <h4>Vrste blokova u pjesmi</h4>
+        <table class="help-table">
+          <thead><tr><th>Blok</th><th>Namjena i mogućnosti</th></tr></thead>
+          <tbody>
+            <tr><td><strong>📝 STROFA / 🔁 REFREN / ⚡ PRIJELAZ</strong></td><td>Tekstualni blokovi sa stihovima. Klik na bilo koje slovo otvara prozor za dodavanje/uređivanje <b>akorda i brze oznake</b>. Akordi se mogu povlačiti na drugo slovo. Desno od stiha stoje gumbi <b>🎼 + Notni zapis</b> i <b>♪ + Tekst nota</b>, a ikona <b>✎</b> otvara detaljno uređivanje stiha.</td></tr>
+            <tr><td><strong>🎬 UVOD / 🎻 FOR / 🎸 MEĐUIGRA</strong></td><td>Instrumental blokovi podijeljeni po taktovima. Svaki takt ima gumbe za repeticiju (<b>||:</b> i <b>:||</b> s vidljivim dvotočkama), prima/sekunda završetak (<b>1.</b> / <b>2.</b>), napomenu takta i dionice (Melodija, Bisernica, Brač…). Pritisak <b>razmaknice</b> nakon akorda automatski ubacuje <code> | </code> za sljedeći akord u istom taktu. Gumb <b>🎼 U notni zapis</b> ili <b>🎼 + Notni zapis</b> povezuje note dvosmjerno s tekstom taktova.</td></tr>
+            <tr><td><strong>↪ PONOVI DIO</strong></td><td>Kratka oznaka za ponavljanje ranijeg dijela bez ponovnog pisanja teksta (npr. <code>2X REF</code>, <code>FOR</code>) s dodatnom uputom.</td></tr>
+            <tr><td><strong>↗ MODULACIJA</strong></td><td>Označava promjenu tonaliteta s prijelaznim akordima, napomenom i odabirom pomaka (+½, +1, +1½, +2 tona gore ili dolje).</td></tr>
+            <tr><td><strong>📌 NAPOMENA</strong></td><td>Slobodni tekstualni blok za hvatove, ritam, upute za aranžman ili posebne napomene benda.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>Upravljanje blokovima, notama i sigurnosno brisanje</h4>
+        <table class="help-table">
+          <thead><tr><th>Radnja</th><th>Kako radi</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Kretanje kroz blokove</strong></td><td>U načinu <i>Uređivanje</i> tipkom <span class="help-kbd">Tab</span> prelaziš izravno na sljedeći blok, a <span class="help-kbd">Shift+Tab</span> na prethodni blok. Ručica <b>⠿</b> služi za Drag &amp; Drop premještanje, a strelice <b>↑ / ↓</b> za pomak gore/dolje.</td></tr>
+            <tr><td><strong>Zaključavanje segmenta (🔒)</strong></td><td>Dok uređuješ jedan blok, kolegama je taj blok zaključan da si ne pregazite rad, dok ostale blokove mogu slobodno uređivati. Gumb <b>✓ Završi segment</b> odmah oslobađa blok.</td></tr>
+            <tr><td><strong>Notni zapis (🎼)</strong></td><td>Može se umetnuti u bilo koji blok (prije teksta, na određenu riječ/stih ili nakon teksta). Podržava klik unos nota C–H, predznake, pauze, ponavljanja, akorde iznad nota, sliku nota te <b>reprodukciju zvukom gitare</b> (50% / 75% / 100%).</td></tr>
+            <tr><td><strong>Sigurno brisanje (✕)</strong></td><td>Brisanje bloka, stiha ili takta traži <b>dvostruki klik</b> na <code>✕</code> (prvi klik pali crvenu potvrdu <code>✓?</code> na 2,6 s) kako bi se spriječilo slučajno brisanje, a dodavanje novih stavki radi na <b>jedan klik</b>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (helpActiveTab === "options") {
+    body.innerHTML = `
+      <div class="help-section">
+        <h4>1. 🎨 Izgled i zvuk (Moj profil)</h4>
+        <table class="help-table">
+          <thead><tr><th>Postavka</th><th>Što radi</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Svijetli / Tamni način</strong></td><td>Mijenja temu sučelja isključivo za tvoj aktivni profil.</td></tr>
+            <tr><td><strong>Paleta boja</strong></td><td>5 ugrađenih paleta + birač vlastite boje po želji.</td></tr>
+            <tr><td><strong>Veličina sučelja i ikona</strong></td><td>Skalira gornju traku, alatnu traku, lijevi i desni izbornik od <b>80% do 120%</b> (novih 100% odgovara prijašnjem prikazu od 120%).</td></tr>
+            <tr><td><strong>🎸 Glasnoća gitare</strong></td><td>Podešava glasnoću zvuka gitare u notnim zapisima (0%–100%) uz gumb <b>▶ Test</b> za brzu provjeru.</td></tr>
+            <tr><td><strong>🥁 Glasnoća metronoma</strong></td><td>Podešava glasnoću klika metronoma (0%–100%, 0% = samo vizualni puls bez zvuka) uz gumb <b>▶ Test</b>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>2. 💾 Spremanje i .md</h4>
+        <table class="help-table">
+          <thead><tr><th>Postavka / Gumb</th><th>Što radi</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Autosave / 💾 Spremi sada</strong></td><td>Automatski sprema svaku izmjenu u trajnu bazu preglednika (IndexedDB) i u oblak ako je Firebase spojen.</td></tr>
+            <tr><td><strong>📸 Spremi verziju / 📦 Pregledaj</strong></td><td>Kreira neovisnu sigurnosnu točku svih pjesama (Snapshot, do 30 verzija) bez gaženja prethodnih verzija.</td></tr>
+            <tr><td><strong>💾 Backup (.json)</strong></td><td>Preuzima kompletnu sigurnosnu kopiju baze (sve pjesme, profili i redoslijedi setova) na uređaj.</td></tr>
+            <tr><td><strong>📂 Učitaj (dodaj na kraj)</strong></td><td>Dodaje samo nove pjesme i profile iz <code>.json</code> ili <code>.md</code> datoteke na kraj popisa bez mijenjanja postojećeg rasporeda.</td></tr>
+            <tr><td><strong>↺ Zamijeni sve iz .json</strong></td><td>U potpunosti zamjenjuje bazu sadržajem odabranog backupa (preuzima i gotov redoslijed po setovima).</td></tr>
+            <tr><td><strong>📥 Uvezi .md / 📤 Izvezi .md</strong></td><td>Uvoz teksta/akorda ili <code>.md</code> datoteke te izvoz trenutne pjesme, odabranog seta ili cijelog repertoara u čisti Markdown.</td></tr>
+            <tr><td><strong>🗑 Očisti lokalnu bazu</strong></td><td>Briše sve pjesme iz lokalne baze (zadržava profile članova). Prije čišćenja preporučuje se preuzeti Backup.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>3. 👥 Zajednički rad</h4>
+        <table class="help-table">
+          <thead><tr><th>Postavka</th><th>Što radi</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Profili korisnika</strong></td><td>Dodavanje i uklanjanje profila članova benda (svaki profil ima svoju boju, inicijale i osobne postavke prikaza/zvuka).</td></tr>
+            <tr><td><strong>Zajednička Google Drive mapa</strong></td><td>Lokalna sinkronizacija za Chrome/Edge na računalu putem Google Drive for Desktop mape.</td></tr>
+            <tr><td><strong>Firebase Live Sinkronizacija</strong></td><td>Unos URL-a tvoje Firebase Realtime Database baze — omogućuje istovremeni rad svih članova na računalima, tabletima i mobitelima u realnom vremenu (čvor po pjesmi).</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else {
+    body.innerHTML = `
+      <div class="help-section">
+        <h4>Gornja alatna traka</h4>
+        <table class="help-table">
+          <thead><tr><th>Prečac</th><th>Radnja</th></tr></thead>
+          <tbody>
+            <tr><td><span class="help-kbd">Alt+L</span></td><td>Prikaži / sakrij lijevi izbornik</td></tr>
+            <tr><td><span class="help-kbd">Alt+1</span> / <span class="help-kbd">Alt+2</span> / <span class="help-kbd">Alt+3</span></td><td>Prebaci način rada: Uređivanje / Proba / Gaža</td></tr>
+            <tr><td><span class="help-kbd">Ctrl+S</span></td><td>Spremi promjene odmah</td></tr>
+            <tr><td><span class="help-kbd">Alt+U</span></td><td>Otvori popis prijavljenih članova (Online)</td></tr>
+            <tr><td><span class="help-kbd">Alt+H</span></td><td>Otvori Povijest promjena i spremljene verzije</td></tr>
+            <tr><td><span class="help-kbd">F1</span> (ili <span class="help-kbd">Alt+?</span>)</td><td>Otvori Upute za korištenje</td></tr>
+            <tr><td><span class="help-kbd">Alt+O</span></td><td>Otvori Opcije</td></tr>
+            <tr><td><span class="help-kbd">Alt+P</span></td><td>Promijeni profil / Prijava</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>Alatna traka iznad pjesme</h4>
+        <table class="help-table">
+          <thead><tr><th>Prečac</th><th>Radnja</th></tr></thead>
+          <tbody>
+            <tr><td><span class="help-kbd">Ctrl+Z</span> / <span class="help-kbd">Ctrl+Shift+Z</span></td><td>Undo / Redo (radi i u Uređivanju i u Probi/Gaži)</td></tr>
+            <tr><td><span class="help-kbd">Alt+-</span> / <span class="help-kbd">Alt+=</span> / <span class="help-kbd">Alt+0</span></td><td>Transpozicija −½ tona / +½ tona / Reset tonaliteta</td></tr>
+            <tr><td><span class="help-kbd">Alt+V</span> / <span class="help-kbd">Alt+D</span> / <span class="help-kbd">Alt+Del</span></td><td><i>(Uređivanje)</i> Zalijepi cijeli tekst / Dupliciraj pjesmu / Obriši pjesmu</td></tr>
+            <tr><td><span class="help-kbd">Alt+←</span> / <span class="help-kbd">Alt+→</span></td><td><i>(Proba/Gaža)</i> Prethodna / Sljedeća pjesma u setu</td></tr>
+            <tr><td><span class="help-kbd">Alt+M</span> / <span class="help-kbd">Alt+Space</span></td><td><i>(Proba/Gaža)</i> Metronom / Auto-scroll (pokreni ili zaustavi)</td></tr>
+            <tr><td><span class="help-kbd">Alt+F</span> / <span class="help-kbd">Alt+I</span></td><td><i>(Proba/Gaža)</i> Puni ekran (<span class="help-kbd">Esc</span> za izlaz) / Ispis A4 PDF</td></tr>
+            <tr><td><span class="help-kbd">Alt+[</span> / <span class="help-kbd">Alt+]</span></td><td><i>(Proba/Gaža)</i> Smanji / Povećaj veličinu teksta</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="help-section">
+        <h4>Lijevi izbornik, Desni izbornik i Blokovi</h4>
+        <table class="help-table">
+          <thead><tr><th>Prečac</th><th>Radnja</th></tr></thead>
+          <tbody>
+            <tr><td><span class="help-kbd">Alt+N</span> / <span class="help-kbd">Alt+X</span></td><td><i>(Lijevo)</i> Nova pjesma / Višestruki odabir za brisanje</td></tr>
+            <tr><td><span class="help-kbd">Alt+K</span> (ili <span class="help-kbd">/</span>)</td><td><i>(Lijevo)</i> Fokus na tražilicu pjesama</td></tr>
+            <tr><td><span class="help-kbd">Alt+↑</span> / <span class="help-kbd">Alt+↓</span></td><td><i>(Lijevo)</i> Prethodna / Sljedeća pjesma na popisu</td></tr>
+            <tr><td><span class="help-kbd">Alt+Shift+Z</span> / <span class="help-kbd">Alt+Shift+Y</span></td><td><i>(Lijevo)</i> Undo / Redo brisanja pjesama</td></tr>
+            <tr><td><span class="help-kbd">Alt+Q</span> / <span class="help-kbd">Alt+B</span></td><td><i>(Desno)</i> Fokus na novu brzu oznaku / Oboji označeni tekst</td></tr>
+            <tr><td><span class="help-kbd">Alt+Shift+1</span> … <span class="help-kbd">Alt+Shift+9</span></td><td><i>(Desno)</i> Dodaj blok: 1 Strofa, 2 Refren, 3 Uvod, 4 For, 5 Ponovi dio, 6 Modulacija, 7 Prijelaz, 8 Međuigra, 9 Napomena</td></tr>
+            <tr><td><span class="help-kbd">Tab</span> / <span class="help-kbd">Shift+Tab</span></td><td><i>(Blokovi u Uređivanju)</i> Prelazak na sljedeći / prethodni blok u pjesmi</td></tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+}
+
+function isAnyModalOpen() {
+  return !!document.querySelector(".modal-backdrop.open, .login-overlay.open");
+}
+
+function focusBlockCardByIndex(cards, idx) {
+  if (!cards.length) return;
+  const target = cards[(idx + cards.length) % cards.length];
+  if (!target) return;
+  const blkId = target.dataset.blockId;
+  document.querySelectorAll(".block-card.kbd-block-focus").forEach(el => el.classList.remove("kbd-block-focus"));
+  target.classList.add("kbd-block-focus");
+  if (blkId) acquireBlockLock(blkId);
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+// Global keyboard shortcuts: Topbar, Song Toolbar, Left/Right Menus, Tab block-to-block & Notation Editor
+window.addEventListener("keydown", (e) => {
+  const isAltGr = (e.getModifierState && e.getModifierState("AltGraph")) || (e.ctrlKey && e.altKey);
+  const ae = document.activeElement;
+  const tag = (ae && ae.tagName || "").toUpperCase();
+  const isTyping = (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT");
+
+  // F1 always toggles Help/Manual
+  if (e.key === "F1") {
     e.preventDefault();
-    toggleStageFullscreen(false);
+    const hm = document.getElementById("helpModal");
+    if (hm && hm.classList.contains("open")) closeHelpModal();
+    else openHelpModal();
+    return;
+  }
+
+  // Escape closes Help / Options / History / Import / Export modals or exits Stage Fullscreen
+  if (e.key === "Escape") {
+    const hm = document.getElementById("helpModal");
+    if (hm && hm.classList.contains("open")) { e.preventDefault(); closeHelpModal(); return; }
+    const om = document.getElementById("optionsModal");
+    if (om && om.classList.contains("open")) { e.preventDefault(); closeOptionsModal(); return; }
+    const histm = document.getElementById("historyModal");
+    if (histm && histm.classList.contains("open")) { e.preventDefault(); closeHistoryModal(); return; }
+    const im = document.getElementById("importModal");
+    if (im && im.classList.contains("open")) { e.preventDefault(); closeImportModal(); return; }
+    const em = document.getElementById("exportModal");
+    if (em && em.classList.contains("open")) { e.preventDefault(); closeExportModal(); return; }
+    if (stageFullscreen) { e.preventDefault(); toggleStageFullscreen(false); return; }
+  }
+
+  // Ctrl/Cmd + S: Save now (works even while typing!)
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === "KeyS" || e.key.toLowerCase() === "s")) {
+    e.preventDefault();
+    commitSaveNow(false, "Promjene spremljene.");
+    return;
+  }
+
+  // Do not run app shortcuts while a modal dialog is open
+  if (isAnyModalOpen()) return;
+
+  // TAB / SHIFT+TAB in Edit mode: step smoothly from one block to the next/previous block!
+  if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && viewMode === "edit") {
+    const pop = document.getElementById("chordPopover");
+    const rdm = document.getElementById("ritmoDropdownMenu");
+    if ((pop && pop.classList.contains("open")) || (rdm && rdm.classList.contains("open"))) return;
+
+    const cards = Array.from(document.querySelectorAll("#workspaceInner .block-card"));
+    if (cards.length) {
+      const curCard = ae ? ae.closest(".block-card") : null;
+      const inHeader = ae ? !!ae.closest(".song-header-card, .staging-card, .left-panel, .right-panel") : false;
+      if (curCard) {
+        e.preventDefault();
+        const curIdx = cards.indexOf(curCard);
+        const nextIdx = e.shiftKey ? curIdx - 1 : curIdx + 1;
+        focusBlockCardByIndex(cards, nextIdx);
+        return;
+      } else if (!inHeader && !isTyping) {
+        e.preventDefault();
+        focusBlockCardByIndex(cards, e.shiftKey ? cards.length - 1 : 0);
+        return;
+      }
+    }
+  }
+
+  // Pure Alt shortcuts (left Alt / Option — NEVER AltGr!)
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !isAltGr) {
+    const code = e.code || "";
+
+    // Alt + Shift + 1..9 -> Add structure blocks from right panel (in Edit mode)
+    if (e.shiftKey && /^Digit[1-9]$/.test(code)) {
+      e.preventDefault();
+      if (viewMode !== "edit") { showToast("Dodavanje blokova dostupno je u načinu Uređivanje (Alt+1)."); return; }
+      const bIdx = parseInt(code.replace("Digit", ""), 10) - 1;
+      if (BLOCK_TEMPLATES[bIdx]) appendBlock(BLOCK_TEMPLATES[bIdx].id);
+      return;
+    }
+
+    // Alt + Shift + Z / Y -> Left sidebar Undo / Redo song delete
+    if (e.shiftKey && code === "KeyZ") { e.preventDefault(); undoLibraryAction(); return; }
+    if (e.shiftKey && code === "KeyY") { e.preventDefault(); redoLibraryAction(); return; }
+
+    // Topbar modes & chrome
+    if (!e.shiftKey && code === "Digit1") { e.preventDefault(); setViewMode("edit"); return; }
+    if (!e.shiftKey && code === "Digit2") { e.preventDefault(); setViewMode("proba"); return; }
+    if (!e.shiftKey && code === "Digit3") { e.preventDefault(); setViewMode("gaza"); return; }
+    if (!e.shiftKey && code === "KeyL") { e.preventDefault(); toggleSidebar(); return; }
+    if (!e.shiftKey && code === "KeyU") {
+      e.preventDefault();
+      const pop = document.getElementById("presencePopover");
+      if (pop) {
+        if (pop.classList.contains("open")) pop.classList.remove("open");
+        else { renderPresencePopoverBody(); pop.classList.add("open"); }
+      }
+      return;
+    }
+    if (!e.shiftKey && code === "KeyH") { e.preventDefault(); openHistoryModal(); return; }
+    if (!e.shiftKey && code === "KeyO") { e.preventDefault(); openOptionsModal(); return; }
+    if (!e.shiftKey && code === "KeyP") { e.preventDefault(); openLoginModal(); return; }
+    if (e.key === "?" || (e.shiftKey && code === "Slash")) { e.preventDefault(); openHelpModal(); return; }
+
+    // Left sidebar actions
+    if (!e.shiftKey && code === "KeyN") {
+      e.preventDefault();
+      if (viewMode === "edit") createNewSong();
+      else showToast("Nova pjesma dostupna je u načinu Uređivanje (Alt+1).");
+      return;
+    }
+    if (!e.shiftKey && code === "KeyK") {
+      e.preventDefault();
+      if (prefs.sidebarHidden) toggleSidebar();
+      const si = document.getElementById("sidebarSearchInput");
+      if (si) { si.focus(); si.select(); }
+      return;
+    }
+    if (!e.shiftKey && code === "KeyX") {
+      e.preventDefault();
+      if (viewMode === "edit") { if (prefs.sidebarHidden) toggleSidebar(); toggleSidebarSelectMode(); }
+      return;
+    }
+    if (!e.shiftKey && (code === "ArrowUp" || code === "ArrowLeft")) { e.preventDefault(); navigateSong(-1); return; }
+    if (!e.shiftKey && (code === "ArrowDown" || code === "ArrowRight")) { e.preventDefault(); navigateSong(1); return; }
+
+    // Song toolbar transpose (all modes)
+    if (!e.shiftKey && (code === "Minus" || e.key === "-")) { e.preventDefault(); changeTranspose(-1); return; }
+    if (!e.shiftKey && (code === "Equal" || e.key === "+" || e.key === "=")) { e.preventDefault(); changeTranspose(1); return; }
+    if (!e.shiftKey && code === "Digit0") { e.preventDefault(); resetTranspose(); return; }
+
+    // Edit-mode song toolbar & right panel actions
+    if (!e.shiftKey && code === "KeyV" && viewMode === "edit") { e.preventDefault(); toggleWholeTextStaging(); return; }
+    if (!e.shiftKey && code === "KeyD" && viewMode === "edit") { e.preventDefault(); duplicateActiveSong(); return; }
+    if (!e.shiftKey && (code === "Delete" || code === "Backspace") && viewMode === "edit") { e.preventDefault(); deleteActiveSong(); return; }
+    if (!e.shiftKey && code === "KeyB" && viewMode === "edit") { e.preventDefault(); highlightCurrentTextSelection(); return; }
+    if (!e.shiftKey && code === "KeyQ" && viewMode === "edit") {
+      e.preventDefault();
+      const qi = document.getElementById("customQuickNoteInput");
+      if (qi) { qi.focus(); qi.select(); }
+      return;
+    }
+
+    // Proba & Gaža toolbar actions
+    if (!e.shiftKey && code === "KeyM" && viewMode !== "edit") { e.preventDefault(); toggleSongMetronome(); return; }
+    if (!e.shiftKey && code === "Space" && viewMode !== "edit") { e.preventDefault(); toggleAutoScroll(); return; }
+    if (!e.shiftKey && code === "KeyF" && viewMode !== "edit") { e.preventDefault(); toggleStageFullscreen(); return; }
+    if (!e.shiftKey && code === "KeyI" && viewMode !== "edit") { e.preventDefault(); printActiveSong(); return; }
+    if (!e.shiftKey && code === "BracketLeft" && viewMode !== "edit") { e.preventDefault(); adjustPvSize("pvLyricSize", -1, 12, 28); return; }
+    if (!e.shiftKey && code === "BracketRight" && viewMode !== "edit") { e.preventDefault(); adjustPvSize("pvLyricSize", 1, 12, 28); return; }
+  }
+
+  if (isTyping) return;
+
+  // Quick '/' focuses sidebar search when not typing
+  if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (prefs.sidebarHidden) toggleSidebar();
+    const si = document.getElementById("sidebarSearchInput");
+    if (si) { si.focus(); si.select(); }
     return;
   }
 

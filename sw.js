@@ -1,4 +1,4 @@
-const CACHE = 'ritmo-v7-clean';
+const CACHE = 'ritmo-v8-clean';
 const ASSETS = [
   './', './index.html', './style.css',
   './guitar_audio.js', './notation.js', './collab.js', './app.js',

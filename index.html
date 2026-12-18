@@ -14,7 +14,7 @@
 
   <header class="topbar">
     <div class="topbar-left">
-      <button class="sidebar-toggle-btn" onclick="toggleSidebar()" title="Prikaži / sakrij lijevi izbornik">☰</button>
+      <button class="sidebar-toggle-btn" onclick="toggleSidebar()" title="Prikaži / sakrij lijevi izbornik (Alt+L)">☰</button>
       <div class="brand">
         <div class="brand-logo" aria-hidden="true">
           <svg viewBox="0 0 36 36" fill="#ffffff">
@@ -30,17 +30,18 @@
     </div>
 
     <div class="top-modes">
-      <button class="top-mode-btn active" data-mode="edit" onclick="setViewMode('edit')">✎ Uređivanje</button>
-      <button class="top-mode-btn" data-mode="proba" onclick="setViewMode('proba')">🎧 Proba</button>
-      <button class="top-mode-btn" data-mode="gaza" onclick="setViewMode('gaza')">🎤 Gaža</button>
+      <button class="top-mode-btn active" data-mode="edit" onclick="setViewMode('edit')" title="Način uređivanja (Alt+1)">✎ Uređivanje</button>
+      <button class="top-mode-btn" data-mode="proba" onclick="setViewMode('proba')" title="Način za probu (Alt+2)">🎧 Proba</button>
+      <button class="top-mode-btn" data-mode="gaza" onclick="setViewMode('gaza')" title="Čisti prikaz za gažu (Alt+3)">🎤 Gaža</button>
     </div>
 
     <div class="top-actions">
-      <span class="autosave-pill" id="autosavePill" onclick="onAutosavePillClick()" title="Status spremanja">✓ Spremljeno</span>
-      <div class="presence-strip" id="presenceStrip" onclick="togglePresencePopover(event)" title="Tko je trenutno prijavljen i gdje uređuje"></div>
-      <button class="btn btn-top btn-sm" onclick="openHistoryModal()" title="Povijest promjena i vraćanje verzija">🕒 Povijest</button>
-      <button class="btn btn-top-white btn-sm" onclick="openOptionsModal()" title="Opcije profila, izgled, uvoz/izvoz, verzije i sinkronizacija">⚙ Opcije</button>
-      <button class="user-profile-btn" id="activeUserBtn" onclick="openLoginModal()" title="Promijeni profil">
+      <span class="autosave-pill" id="autosavePill" onclick="onAutosavePillClick()" title="Status spremanja (Ctrl+S za trenutno spremanje)">✓ Spremljeno</span>
+      <div class="presence-strip" id="presenceStrip" onclick="togglePresencePopover(event)" title="Tko je trenutno prijavljen i gdje uređuje (Alt+U)"></div>
+      <button class="btn btn-top btn-sm" onclick="openHistoryModal()" title="Povijest promjena i vraćanje verzija (Alt+H)">🕒 Povijest</button>
+      <button class="btn btn-top btn-sm" onclick="openHelpModal()" title="Upute za korištenje i tipkovnički prečaci (F1)">❓ Upute</button>
+      <button class="btn btn-top-white btn-sm" onclick="openOptionsModal()" title="Opcije profila, izgled, zvuk, spremanje i sinkronizacija (Alt+O)">⚙ Opcije</button>
+      <button class="user-profile-btn" id="activeUserBtn" onclick="openLoginModal()" title="Promijeni profil (Alt+P)">
         <span class="avatar-xs" style="background:#334155;">?</span>
         <span>Prijava</span>
       </button>
@@ -51,13 +52,13 @@
     <aside class="left-panel">
       <div class="panel-head">
         <div class="sidebar-top-actions readonly-hide">
-          <button class="btn btn-primary btn-sm" style="flex:1;" onclick="createNewSong()">+ Nova pjesma</button>
-          <button class="btn btn-sm" id="sidebarSelectBtn" onclick="toggleSidebarSelectMode()" title="Označi više pjesama za brisanje">☑</button>
-          <button class="btn btn-sm" id="sidebarUndoBtn" onclick="undoLibraryAction()" disabled title="Vrati obrisanu pjesmu (Undo)">↶</button>
-          <button class="btn btn-sm" id="sidebarRedoBtn" onclick="redoLibraryAction()" disabled title="Ponovi brisanje (Redo)">↷</button>
+          <button class="btn btn-primary btn-sm" style="flex:1;" onclick="createNewSong()" title="Stvori novu pjesmu (Alt+N)">+ Nova pjesma</button>
+          <button class="btn btn-sm" id="sidebarSelectBtn" onclick="toggleSidebarSelectMode()" title="Označi više pjesama za brisanje (Alt+X)">☑</button>
+          <button class="btn btn-sm" id="sidebarUndoBtn" onclick="undoLibraryAction()" disabled title="Vrati obrisanu pjesmu (Alt+Shift+Z)">↶</button>
+          <button class="btn btn-sm" id="sidebarRedoBtn" onclick="redoLibraryAction()" disabled title="Ponovi brisanje (Alt+Shift+Y)">↷</button>
         </div>
         <div id="sidebarBatchBar" class="readonly-hide"></div>
-        <input class="search-input" placeholder="Traži naslov, izvođača, stihove, tag…" oninput="onSearchInput(this.value)">
+        <input id="sidebarSearchInput" class="search-input" placeholder="Traži naslov, izvođača, stihove, tag… (Alt+K)" oninput="onSearchInput(this.value)">
         <div class="sidebar-sort-row">
           <span style="font-size:0.74rem;font-weight:700;color:var(--text-muted);">Poredak:</span>
 <div id="sidebarSortDropMount" style="flex:1;min-width:0;"></div>
@@ -147,7 +148,7 @@
       </div>
       <div class="modal-body">
         <div class="opt-tabs">
-          <button class="opt-tab-btn active" data-otab="appearance" onclick="switchOptionsTab('appearance')">🎨 Izgled (Moj profil)</button>
+          <button class="opt-tab-btn active" data-otab="appearance" onclick="switchOptionsTab('appearance')">🎨 Izgled i zvuk (Moj profil)</button>
           <button class="opt-tab-btn" data-otab="files" onclick="switchOptionsTab('files')">💾 Spremanje i .md</button>
           <button class="opt-tab-btn" data-otab="collab" onclick="switchOptionsTab('collab')">👥 Zajednički rad</button>
         </div>
@@ -177,6 +178,29 @@
       <div class="modal-foot">
         <button class="btn btn-sm" onclick="promptSaveManualSnapshot()">📸 Spremi trenutnu verziju</button>
         <button class="btn btn-primary" onclick="closeHistoryModal()">Zatvori</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UPUTE I TIPKOVNIČKI PREČACI -->
+  <div class="modal-backdrop" id="helpModal">
+    <div class="modal" style="max-width:860px;">
+      <div class="modal-head">
+        <h3>❓ Upute za korištenje — RITMO v8</h3>
+        <button class="btn btn-sm" onclick="closeHelpModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="opt-tabs">
+          <button class="opt-tab-btn active" data-helptab="toolbars" onclick="switchHelpTab('toolbars')">🧭 Alatne trake</button>
+          <button class="opt-tab-btn" data-helptab="panels" onclick="switchHelpTab('panels')">📂 Izbornici</button>
+          <button class="opt-tab-btn" data-helptab="blocks" onclick="switchHelpTab('blocks')">🧱 Blokovi</button>
+          <button class="opt-tab-btn" data-helptab="options" onclick="switchHelpTab('options')">⚙ Opcije</button>
+          <button class="opt-tab-btn" data-helptab="shortcuts" onclick="switchHelpTab('shortcuts')">⌨ Prečaci</button>
+        </div>
+        <div id="helpTabBody" class="help-body"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-primary" onclick="closeHelpModal()">Zatvori</button>
       </div>
     </div>
   </div>

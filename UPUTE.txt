@@ -1,19 +1,70 @@
-RITMO v7 — ČISTA VERZIJA ZA GITHUB & OPTIMIZIRANI FIREBASE
-==========================================================
+RITMO v8 — PRIRUČNIK I UPUTE ZA KORIŠTENJE
+==========================================
 
-Novosti i ispravci u v7:
-- Puni ekran (Proba & Gaža): ispravljena CSS mreža (grid-template-columns: 1fr) — pjesma se sada uredno prikazuje preko cijelog ekrana uz plutajuće kontrole (uključujući i brzinu auto-scrolla).
-- Auto-scroll prilagođen pjesmama od ~3 minute: 5 znatno sporijih, fino kalibriranih brzina (Brzina 1–5).
-- Nula nativnih skočnih prozora preglednika ("github.io says..."): svih 26 nativnih alert/confirm/prompt prozora zamijenjeno je ugrađenim RITMO modalima i inline unosom.
-- Jedinstveni statični padajući izbornici (dropdown): svih 18 nativnih <select> izbornika i odabir tagova zamijenjeni su ugrađenim dropdownom koji se uvijek otvara statično od samog okvira (nikad ne skače prema gore) i ima integrirani vlastiti upis gdje je potreban.
-- Proširene mjere: 2/4, 3/4, 4/4, 5/8, 7/8, 6/8, 9/8, 12/8 + vlastiti upis mjere (za pjesmu i za notni zapis).
-- FOR / instrumental blokovi:
-  * Dodane jasne dvotočke na znakovima ponavljanja (||: i :||) u prikazu Proba, Gaža i Uređivanje.
-  * Dvosmjerna sinkronizacija Melodija <-> Notni zapis sada prepoznaje i mala slova (npr. a a h g d f e) i europske nazive (cis, dis, fis, gis, es, as...), te klik na "+ Notni zapis" u FOR bloku odmah ucrtava postojeće note.
-  * Automatsko umetanje " | " pri pritisku razmaknice nakon akorda unutar istog takta.
-- Uređivanje strofa i refrena:
-  * Uklonjena desna paleta akorda; klik na slovo usred stiha otvara čist prozor isključivo za akord i brzu oznaku.
-  * Brze oznake (Moj profil) mogu se povući (Drag & Drop) izravno na bilo koji akord ili odabrati jednim klikom u prozoru akorda te su jasno vidljive u Uređivanju, Probi i Gaži.
-  * Desno od gumba "🎼 + Notni zapis" na svakom stihu dodan je gumb "♪ + Tekst nota" za brzi upis nota kao teksta (npr. a a h g d f e).
-- Jedan klik za dodavanje, sigurna zaštita za brisanje: uklonjen bug koji je zahtijevao dvostruki klik pri dodavanju notnog zapisa i drugih elemenata; gumbi "✕" za brisanje imaju sigurnu zaštitu (2× klik ili in-app potvrda).
-- Automatsko čišćenje zaostalih praznih "#" napomena pri učitavanju JSON baze.
+NOVOSTI U VERZIJI v8:
+- Glasnoća zvuka gitare (notni zapisi) i glasnoća metronoma u Opcije -> Izgled i zvuk (0%–100%, s gumbima Test i spremanjem na profil).
+- Povećan osnovni prikaz sučelja (gornja traka, alatna traka, lijevi i desni izbornik): prijašnjih 120% sada je novi osnovni prikaz od 100%, uz mogućnost dodatnog povećanja do 120%.
+- Tipkovnički prečaci za sve funkcije iz gornje trake, alatne trake iznad pjesme, lijevog i desnog izbornika + Tab / Shift+Tab prelazak s jednog bloka na drugi u uređivanju (sigurni za hrvatsku tipkovnicu bez sukoba s AltGr).
+- Ugrađene potpune upute unutar aplikacije (gumb "❓ Upute" na vrhu ili tipka F1).
+
+----------------------------------------------------------------------
+1. GORNJA NASLOVNA TRAKA (TOPBAR)
+----------------------------------------------------------------------
+- ☰ (Alt+L): Prikazuje ili sakriva lijevi izbornik s popisom pjesama i tagovima.
+- ✎ Uređivanje (Alt+1): Puni uređivač teksta, akorda, blokova, boja i nota.
+- 🎧 Proba (Alt+2): Prikaz za čitanje sa svim slojevima (akordi, tonovi, boje, napomene, note, audio).
+- 🎤 Gaža (Alt+3): Čisti prikaz za nastup (samo tekst, akordi, boje i napomene; Wake Lock aktivan).
+- ✓ Autosave / 💾 Spremi (Ctrl+S): Status spremanja ili ručno spremanje odmah.
+- Online avatari (Alt+U): Pregled trenutno prijavljenih članova i gdje tko radi.
+- 🕒 Povijest (Alt+H): Povijest promjena po segmentima (mogućnost povrata samo jednog segmenta) i spremljene verzije (Snapshotovi).
+- ❓ Upute (F1): Ugrađeni priručnik i popis svih prečaca.
+- ⚙ Opcije (Alt+O): Izgled, veličina, glasnoća zvuka, spremanje, backup/uvoz/izvoz i sinkronizacija.
+- Profil korisnika (Alt+P): Prijava ili promjena aktivnog profila člana.
+
+----------------------------------------------------------------------
+2. ALATNA TRAKA IZNAD PJESME
+----------------------------------------------------------------------
+Uređivanje:
+- ↶ Undo / ↷ Redo (Ctrl+Z / Ctrl+Shift+Z): Poništava/ponavlja do 80 izmjena na pjesmi.
+- Transpozicija −½ / +½ / Reset (Alt+- / Alt+= / Alt+0): Pomak tonaliteta po polutonovima (EU zapis H/B).
+- 📋 Zalijepi cijeli tekst (Alt+V): Brzo dijeljenje zalijepljenog teksta u blokove.
+- ⎘ Dupliciraj (Alt+D) / ✕ Obriši (Alt+Del): Kopiranje ili brisanje aktivne pjesme.
+
+Proba i Gaža:
+- ◀ 1/N ▶ (Alt+← / Alt+→ ili swipe): Prethodna / sljedeća pjesma u aktivnom setu.
+- BPM Metronom (Alt+M): Zvučni i vizualni metronom prema BPM-u i mjeri pjesme.
+- ⏬ Auto-scroll (Alt+Space) + Brzina 1–5: 5 sporih brzina prilagođenih pjesmama ~3 min.
+- ⛶ Puni ekran (Alt+F, Esc izlaz): Prikaz pjesme preko cijelog ekrana s plutajućim kontrolama.
+- 🖨 PDF (Alt+I): Čisti ispis / spremanje pjesme u A4 PDF.
+- Tekst (Alt+[ / Alt+]), Akordi, Prored: Neovisne postavke čitljivosti spremljene na tvoj profil.
+- Slojevi prikaza: Uključivanje/skrivanje Akorda, Tonova, Boja teksta, Napomena, Nota i Audija.
+
+----------------------------------------------------------------------
+3. LIJEVI I DESNI IZBORNIK
+----------------------------------------------------------------------
+Lijevi izbornik:
+- + Nova pjesma (Alt+N), ☑ Višestruki odabir (Alt+X), ↶/↷ Undo/Redo brisanja (Alt+Shift+Z / Y).
+- Tražilica (Alt+K ili /): Pretražuje naslov, izvođača, tag, tonalitet i stihove unutar pjesme.
+- Poredak: Ručno (Drag & Drop po svakom setu zasebno), A–Ž, Izvođač, Zadnje mijenjano, Po tonalitetu.
+- Tagovi / Setovi: Brzo filtriranje popisa po setovima; kretanje Alt+↑ / Alt+↓.
+
+Desni izbornik (Uređivanje):
+- 🏷 Brze oznake (Alt+Q): Klikni ili povuci (Drag & Drop) izravno na bilo koji akord u strofi/refrenu.
+- 🖍 Pozadinska boja teksta (Alt+B): Označi dio teksta mišem i oboji ga odabranom bojom.
+- 🧱 Blokovi strukture (Alt+Shift+1 do 9): 1 Strofa, 2 Refren, 3 Uvod, 4 For, 5 Ponovi dio, 6 Modulacija, 7 Prijelaz, 8 Međuigra, 9 Napomena.
+
+----------------------------------------------------------------------
+4. BLOKOVI UNUTAR PJESME
+----------------------------------------------------------------------
+- Prelazak s bloka na blok u uređivanju: Tab (sljedeći blok) / Shift+Tab (prethodni blok).
+- Strofa / Refren / Prijelaz: Klik na slovo dodaje akord i brzu oznaku; desno od stiha stoje "🎼 + Notni zapis" i "♪ + Tekst nota".
+- Uvod / For / Međuigra: Taktovi s ponavljanjima ||: i :||, prima/sekunda završecima, dionicama i automatskim umetanjem " | " pritiskom razmaknice nakon akorda; dvosmjerna sinkronizacija Melodija <-> Notni zapis.
+- Ponovi dio / Modulacija / Napomena: Strukturirane upute, prijelazi i napomene.
+- Brisanje na ✕ traži dvostruki klik (✕ -> ✓?) radi sigurnosti; dodavanje radi na jedan klik.
+
+----------------------------------------------------------------------
+5. OPCIJE (⚙ OPCIJE / Alt+O)
+----------------------------------------------------------------------
+- 🎨 Izgled i zvuk (Moj profil): Svijetli/Tamni način, 5+ paleta boja, Veličina sučelja (80%–120%), Glasnoća gitare (0%–100% + Test), Glasnoća metronoma (0%–100% + Test).
+- 💾 Spremanje i .md: Autosave, Spremi sada, Snapshot verzije (do 30), Backup .json, Učitaj (dodaj na kraj), Zamijeni sve iz .json, Očisti bazu, Uvezi/Izvezi .md.
+- 👥 Zajednički rad: Upravljanje profilima, Google Drive mapa (Chrome/Edge) i Firebase Live Sinkronizacija za cijeli bend u realnom vremenu.

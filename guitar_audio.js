@@ -7,6 +7,17 @@ const RitmoAudio = (() => {
   let ctx = null;
   let activeSources = [];
   let stepTimers = [];
+  let guitarVolume = 0.85;
+  let metronomeVolume = 0.85;
+
+  function setGuitarVolume(v) {
+    guitarVolume = Math.max(0, Math.min(1, Number(v)));
+  }
+  function getGuitarVolume() { return guitarVolume; }
+  function setMetronomeVolume(v) {
+    metronomeVolume = Math.max(0, Math.min(1, Number(v)));
+  }
+  function getMetronomeVolume() { return metronomeVolume; }
 
   function ensureCtx() {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -72,6 +83,8 @@ const RitmoAudio = (() => {
   }
 
   function playGuitarMidi(midi, startTime = null, durationSec = 0.72, gainVal = 0.45) {
+    const effGain = gainVal * guitarVolume;
+    if (effGain <= 0.001) return;
     const c = ensureCtx();
     const t0 = startTime === null ? c.currentTime + 0.01 : startTime;
     const freq = 440 * Math.pow(2, (midi - 69) / 12);
@@ -99,7 +112,7 @@ const RitmoAudio = (() => {
     lp.frequency.value = 3100;
 
     const g = c.createGain();
-    g.gain.setValueAtTime(gainVal, t0);
+    g.gain.setValueAtTime(effGain, t0);
 
     src.connect(airRes);
     airRes.connect(bodyRes);
@@ -184,6 +197,8 @@ const RitmoAudio = (() => {
   let metroCallback = null;
 
   function scheduleClick(time, isAccent) {
+    const peak = (isAccent ? 0.42 : 0.25) * metronomeVolume;
+    if (peak <= 0.001) return;
     const c = ensureCtx();
     const osc = c.createOscillator();
     const g = c.createGain();
@@ -193,7 +208,7 @@ const RitmoAudio = (() => {
     osc.frequency.setValueAtTime(startF, time);
     osc.frequency.exponentialRampToValueAtTime(endF, time + 0.025);
     g.gain.setValueAtTime(0.001, time);
-    g.gain.linearRampToValueAtTime(isAccent ? 0.42 : 0.25, time + 0.003);
+    g.gain.linearRampToValueAtTime(peak, time + 0.003);
     g.gain.exponentialRampToValueAtTime(0.001, time + 0.048);
     osc.connect(g);
     g.connect(c.destination);
@@ -244,7 +259,17 @@ const RitmoAudio = (() => {
     metroBpm = Math.max(40, Math.min(240, Number(bpm) || 110));
   }
 
+  function playTestClick() {
+    const c = ensureCtx();
+    scheduleClick(c.currentTime + 0.01, true);
+  }
+
   return {
+    setGuitarVolume,
+    getGuitarVolume,
+    setMetronomeVolume,
+    getMetronomeVolume,
+    playTestClick,
     playGuitarMidi,
     playSequence,
     stopSequence,

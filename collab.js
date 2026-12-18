@@ -29,6 +29,8 @@ const RitmoCollab = (() => {
     palette: "ritmo",
     customColor: "#da3039",
     uiScale: 100,
+    guitarVolume: 85,
+    metronomeVolume: 85,
     sidebarHidden: false,
     autosave: true,
     pvLyricSize: 16.5,
